@@ -1,0 +1,131 @@
+name: NCAA NEXT Shared Read Windows test build
+on:
+  push:
+    branches: [next-shared-read-windows-build]
+    paths: [.github/workflows/next-shared-read-test.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - simd: SSE4
+            configuration: Release
+          - simd: AVX2
+            configuration: Release AVX2
+    steps:
+      - name: Check out exact shared-read source commit
+        uses: actions/checkout@v4
+        with:
+          repository: Talon42/pcsx2
+          ref: 603fd15d4325d8ebe97a9fca403537df667ad69b
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply hash-guarded EMU01 repair
+        shell: pwsh
+        run: |
+          @'
+          #!/usr/bin/env python3
+          """Apply the narrowly scoped EMU01 candidate to the pinned PCSX2 fork."""
+          from pathlib import Path
+          import hashlib
+          import subprocess
+          import sys
+          
+          BASE = 'debe309b5494a2d80170caf8c6154ae4fa1a1a17'
+          SPECS = {
+              'pcsx2/x86/ix86-32/iR5900-32.cpp': ('d9de5de4b0cf22cc296443086f8996d877fe4413', 8),
+              'pcsx2/vtlb.cpp': ('2a9bfe7d49cc1fb3868fbed2a9d302e841898577', 6),
+          }
+          OLD = b'Ps2MemSize::MainRam'
+          NEW = b'Ps2MemSize::TotalRam'
+          GUARD_OLD = b'if (ptr && m_PageProtectInfo[offset >> __pageshift].Mode == ProtMode_Write)'
+          GUARD_NEW = b'if (ptr && offset < Ps2MemSize::TotalRam && m_PageProtectInfo[offset >> __pageshift].Mode == ProtMode_Write)'
+          
+          def blob_sha(data):
+              return hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+          
+          def transform(path, data, count):
+              if data.count(OLD) != count:
+                  raise ValueError(f'{path}: unexpected MainRam occurrence count')
+              result = data.replace(OLD, NEW)
+              if path.endswith('vtlb.cpp'):
+                  if result.count(GUARD_OLD) != 1:
+                      raise ValueError(f'{path}: page-fault guard mismatch')
+                  result = result.replace(GUARD_OLD, GUARD_NEW)
+              return result
+          
+          def apply(root):
+              # Read canonical Git blobs, not CRLF-translated working-tree content.
+              pending = []
+              for path, (sha, count) in SPECS.items():
+                  source = subprocess.check_output(['git', '-C', str(root), 'show', f'{BASE}:{path}'])
+                  if blob_sha(source) != sha:
+                      raise ValueError(f'{path}: pinned source hash mismatch')
+                  target = root / path
+                  current = target.read_bytes()
+                  if current.replace(b'\r\n', b'\n') != source.replace(b'\r\n', b'\n'):
+                      raise ValueError(f'{path}: local edits or wrong checkout; no files changed')
+                  output = transform(path, source, count)
+                  pending.append((target, output))
+              for target, output in pending:
+                  target.write_bytes(output)
+                  print(f'Patched {target.relative_to(root)}: git blob {blob_sha(output)}')
+          
+          if __name__ == '__main__':
+              apply(Path(sys.argv[1] if len(sys.argv) > 1 else '.').resolve())
+          '@ | Set-Content -Encoding utf8 apply_emu01.py
+          python apply_emu01.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --stat
+      - name: Fix missing standard library includes for modern MSVC
+        shell: pwsh
+        run: |
+          python -c "from pathlib import Path; files = [Path('common/D3D11/ShaderCache.h'), Path('common/D3D12/ShaderCache.h')]; needle = b'#include <string_view>'; assert all(p.read_bytes().count(needle) == 1 and b'#include <string>' not in p.read_bytes() for p in files); [(p.write_bytes(p.read_bytes().replace(needle, b'#include <string>\n' + needle)), print('Patched', p)) for p in files]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+      - name: Download original Qt dependency
+        shell: pwsh
+        run: |
+          Push-Location 3rdparty/qt
+          curl.exe --fail --location --retry 3 -o qt-6.4.0-x64.7z https://github.com/PCSX2/pcsx2-windows-dependencies/releases/download/2022-11-20/qt-6.4.0-x64.7z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x qt-6.4.0-x64.7z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item qt-6.4.0-x64.7z
+          Pop-Location
+      - name: Compile PCSX2
+        shell: pwsh
+        run: |
+          msbuild PCSX2_qt.sln /m /v:m '/p:Configuration=${{ matrix.configuration }}' /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem bin -Recurse -File -Filter 'pcsx2*.exe'
+          if (-not $exe) { throw 'No PCSX2 executable produced' }
+          $exe | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+      - name: Upload complete build
+        uses: actions/upload-artifact@v4
+        with:
+          name: PCSX2-NCAA-NEXT-SharedRead-${{ matrix.simd }}
+          path: |
+            bin/**
+            !bin/**/*.pdb
+            !bin/**/*.lib
+            !bin/**/*.exp
+            !bin/**/*.ilk
+            !bin/**/*.iobj
+            !bin/**/*.ipdb
+            !bin/**/*.bsc
+          if-no-files-found: error
