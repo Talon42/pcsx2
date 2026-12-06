@@ -2015,7 +2015,7 @@ std::FILE* FileAccessHelper::Open(const std::string_view& folderName, MemoryCard
 		auto createEmptyFile = FileSystem::OpenManagedCFile(filename.c_str(), "wb");
 	}
 
-	std::FILE* file = FileSystem::OpenCFile(filename.c_str(), "r+b");
+	std::FILE* file = FileSystem::OpenSharedCFile(filename.c_str(), "r+b", FileSystem::FileShareMode::DenyWrite);
 
 	std::string internalPath;
 	fileRef->GetInternalPath(&internalPath);
