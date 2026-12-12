@@ -129,14 +129,20 @@ def main():
     no_depth = output / "no-depth.gs"
     generate(scene, True)
     generate(no_depth, False)
+    narrow = output / "narrow-depth.gs"
+    generate(narrow, True, narrow_depth=True)
+    layered = output / "layered.gs"
+    generate(layered, True, layered=True)
     for name, dump, aa, ao in (("off", scene, False, False), ("smaa", scene, True, False),
                                ("ssao", scene, False, True), ("both", scene, True, True),
-                               ("no-depth", no_depth, False, True)):
+                               ("no-depth", no_depth, False, True),
+                               ("narrow-off", narrow, False, False), ("narrow-on", narrow, False, True),
+                               ("layered-off", layered, False, False), ("layered-on", layered, False, True)):
         capture(binary, output, name, dump, aa, ao)
     if args.software:
         capture(binary, output, "sw-off", scene, False, False, software=True)
         capture(binary, output, "sw-both", scene, True, True, software=True)
-    check(output, args.software)
+    check(output, args.software, narrow_depth=True, layered=True)
 
 
 if __name__ == "__main__":

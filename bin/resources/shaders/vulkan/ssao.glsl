@@ -24,13 +24,13 @@ float ReadDepth(ivec2 pixel)
 	return texelFetch(s_depth, pixel, 0).r * params.z;
 }
 
-float LocalSlope(float center, float negative, float positive, float bias)
+float LocalSlope(float center, float negative, float positive, float slope_limit)
 {
 	float a = negative > 0.0 ? center - negative : 1.0;
 	float b = positive > 0.0 ? positive - center : 1.0;
 	float slope = abs(a) < abs(b) ? a : b;
 	// A large change on both sides is an edge, not a reliable surface direction.
-	return abs(slope) <= 12.0 * bias ? slope : 0.0;
+	return abs(slope) <= slope_limit ? slope : 0.0;
 }
 
 void main()
@@ -51,16 +51,19 @@ void main()
 	ivec2 step_size = max(ivec2(round(params.xy)), ivec2(1));
 	ivec2 dx = ivec2(step_size.x, 0);
 	ivec2 dy = ivec2(0, step_size.y);
-	float bias = max(z * 0.0015, 2.0 * params.z * exp2(-32.0));
+	// Distinguish small reversed-Z differences from quantization noise. Use
+	// a separate depth band for silhouette rejection so the smaller bias
+	// does not also discard valid occluders at moderate separation.
+	float bias = max(z * 0.00025, 2.0 * params.z * exp2(-32.0));
 	// Compensate for the local plane so an uninterrupted sloped surface does not self-shadow.
 	vec2 slope = vec2(
-		LocalSlope(z, ReadDepth(clamp(pixel - dx, lo, hi - 1)), ReadDepth(clamp(pixel + dx, lo, hi - 1)), bias),
-		LocalSlope(z, ReadDepth(clamp(pixel - dy, lo, hi - 1)), ReadDepth(clamp(pixel + dy, lo, hi - 1)), bias));
+		LocalSlope(z, ReadDepth(clamp(pixel - dx, lo, hi - 1)), ReadDepth(clamp(pixel + dx, lo, hi - 1)), 0.018 * z),
+		LocalSlope(z, ReadDepth(clamp(pixel - dy, lo, hi - 1)), ReadDepth(clamp(pixel + dy, lo, hi - 1)), 0.018 * z));
 
 	float occlusion = 0.0;
 	for (int ring = 0; ring < 2; ring++)
 	{
-		int radius = ring == 0 ? 2 : 5;
+		int radius = ring == 0 ? 2 : 7;
 		float weight = ring == 0 ? 0.65 / 8.0 : 0.35 / 8.0;
 		for (int i = 0; i < 8; i++)
 		{
@@ -73,7 +76,7 @@ void main()
 				continue;
 			float delta = sample_z - z;
 			float deviation = delta - dot(slope, vec2(offset));
-			float nearby = 1.0 - smoothstep(12.0 * bias, 100.0 * bias, abs(delta));
+			float nearby = 1.0 - smoothstep(0.018 * z, 0.15 * z, abs(delta));
 			occlusion += weight * smoothstep(bias, 8.0 * bias, deviation) * nearby;
 		}
 	}

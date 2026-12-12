@@ -374,6 +374,7 @@ public:
 
 	/// Looks up a target in the cache, and only returns it if the BP/BW/PSM match exactly.
 	Target* GetExactTarget(u32 BP, u32 BW, u32 PSM) const;
+	const Target* GetRenderTargetForTexture(const GSTexture* texture) const;
 	Target* GetTargetWithSharedBits(u32 BP, u32 PSM) const;
 
 	u32 GetTargetHeight(u32 fbp, u32 fbw, u32 psm, u32 min_height);

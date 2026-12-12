@@ -324,19 +324,16 @@ GSTexture* GSRendererHW::GetFeedbackOutput()
 	return t;
 }
 
-GSTexture* GSRendererHW::GetOutputDepth(int i, const GSTexture* color, GSVector4i& valid, float& depth_scale)
+GSTexture* GSRendererHW::GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale)
 {
-	const GSRegDISPFB& fb = m_regs->DISP[i].DISPFB;
-	const auto lookup = [this, &fb](u32 psm) { return m_tc->GetExactTarget(fb.Block(), fb.FBW, psm); };
-	const GSTextureCache::Target* rt = lookup(fb.PSM);
-	// PSMCT24 and PSMCT32 use the same pixel positions; the display can ignore alpha.
-	if ((!rt || rt->m_texture != color) && (fb.PSM == PSM_PSMCT32 || fb.PSM == PSM_PSMCT24))
-		rt = lookup(fb.PSM == PSM_PSMCT32 ? PSM_PSMCT24 : PSM_PSMCT32);
+	// The display cache may choose a target containing, but not starting at, DISPFB.
+	// Its texture (and the merge's read rectangle) identify the actual coordinates.
+	const GSTextureCache::Target* rt = m_tc->GetRenderTargetForTexture(color);
 	// Retain an unchanged pair for repeated fields without draws. Otherwise require a fresh match,
 	// not geometry from a prior field with an unrelated draw, clear, or post-processing sequence.
-	if (!rt || rt->m_texture != color || rt->m_ssao_ticket <= m_ssao_enable_ticket || rt->m_ssao_mixed_depth ||
+	if (!rt || rt->m_ssao_ticket <= m_ssao_enable_ticket || rt->m_ssao_mixed_depth ||
 		(m_ssao_drew_this_field && rt->m_ssao_field != m_ssao_field) ||
-		!rt->m_dirty.empty() || color->GetState() != GSTexture::State::Dirty || rt->m_ssao_depth.TBW != fb.FBW)
+		!rt->m_dirty.empty() || color->GetState() != GSTexture::State::Dirty || rt->m_ssao_depth.TBW != rt->m_TEX0.TBW)
 	{
 		return nullptr;
 	}
@@ -345,12 +342,15 @@ GSTexture* GSRendererHW::GetOutputDepth(int i, const GSTexture* color, GSVector4
 	const GSTextureCache::Target* ds = m_tc->GetExactTarget(tex.TBP0, tex.TBW, tex.PSM);
 	if (!ds || ds->m_ssao_ticket != rt->m_ssao_ticket || !ds->m_dirty.empty() ||
 		ds->m_texture->GetState() != GSTexture::State::Dirty || !ds->m_texture->IsDepthStencil() ||
-		ds->m_texture->GetSize() != color->GetSize() || ds->m_texture->GetScale() != color->GetScale())
+		ds->m_texture->GetScale() != color->GetScale())
 	{
 		return nullptr;
 	}
 
 	valid = GSVector4i(GSVector4(rt->m_ssao_valid) * GSVector4(color->GetScale()).xyxy());
+	// Matching draw provenance, stride and scale establish the pixel mapping.
+	// Color and depth allocations can grow independently; sample only the overlap.
+	valid = valid.rintersect(GSVector4i(0, 0, ds->m_texture->GetWidth(), ds->m_texture->GetHeight()));
 	// Vulkan's TFX shader stores GS Z multiplied by 2^-32. Expand 16/24-bit Z back to a unit range.
 	depth_scale = static_cast<float>(1u << (8 * GSLocalMemory::m_psm[tex.PSM].fmt));
 	return ds->m_texture;

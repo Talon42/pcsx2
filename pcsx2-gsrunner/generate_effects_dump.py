@@ -5,17 +5,24 @@ from pathlib import Path
 from struct import pack, pack_into
 
 
-def display_registers():
+def display_registers(layered=False):
     # GSPrivRegSet: progressive 640x480, one PSMCT32 output at block 0.
     regs = bytearray(8192)
     pack_into("<Q", regs, 0x00, 0xFF62)  # PMODE: circuit 2 only
     pack_into("<Q", regs, 0x10, 32 << 3 | 2 << 21)  # SMODE1: 480p
     pack_into("<Q", regs, 0x90, 10 << 9)  # DISPFB2: stride 10 * 64
     pack_into("<Q", regs, 0xA0, 232 | 35 << 12 | 1 << 23 | 1279 << 32 | 479 << 44)
+    if layered:
+        # Blend circuit 1 over circuit 2 with fixed alpha 0. The first
+        # circuit has its own GS address and no paired depth. Circuit 2
+        # should still be shaded with its own depth before compositing.
+        pack_into("<Q", regs, 0x00, 0x0063)
+        pack_into("<Q", regs, 0x70, 320 | 10 << 9)
+        pack_into("<Q", regs, 0x80, 232 | 35 << 12 | 1 << 23 | 1279 << 32 | 479 << 44)
     return regs
 
 
-def scene(depth):
+def scene(depth, narrow_depth=False):
     # One GIF PACKED A+D list. Use distinct framebuffer and depth pages.
     writes = [(0x1A, 1), (0x46, 1), (0x4C, 10 << 16), (0x4E, 160 | (not depth) << 32),
               (0x40, 639 << 16 | 479 << 48), (0x47, 3 << 16)]
@@ -43,7 +50,9 @@ def scene(depth):
     # A recessed channel, deliberately invisible in RGB. Only a real depth
     # consumer can produce shading here. Map the curved walls via reciprocal Z.
     def wall(x):
-        return base + round(0x10000000 * ((1 / (1 + (x / 65))) - 0.5))
+        # Keep the narrow fixture below the old bias (0.15% of center Z).
+        amplitude = 0x00280000 if narrow_depth else 0x10000000
+        return base + round(amplitude * ((1 / (1 + (x / 65))) - 0.5))
 
     for x in range(65):
         quad(0x999999, 360 + x, 96, 361 + x, 384, wall(x), wall(x + 1))
@@ -54,12 +63,12 @@ def scene(depth):
     return pack("<BBI", 0, 2, len(gif)) + gif
 
 
-def generate(path, depth):
+def generate(path, depth, narrow_depth=False, layered=False):
     # GSLzma.cpp accepts the legacy CRC/size header. GSState::Defrost v8
     # reads 4 MiB VRAM plus fixed register state and tolerates trailing padding.
     state_size = 4 * 1024 * 1024 + 4096
-    regs = display_registers()
-    draw = scene(depth)
+    regs = display_registers(layered)
+    draw = scene(depth, narrow_depth)
     with path.open("xb") as out:
         out.write(pack("<III", 0, state_size, 8))
         out.write(bytes(state_size - 4))
@@ -75,5 +84,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New .gs file")
     parser.add_argument("--no-depth", action="store_true", help="Disable Z writes for the passthrough check")
+    parser.add_argument("--narrow-depth", action="store_true", help="Use a small reversed-Z separation")
+    parser.add_argument("--layered", action="store_true", help="Enable a separate unpaired display circuit")
     args = parser.parse_args()
-    generate(args.output, not args.no_depth)
+    generate(args.output, not args.no_depth, args.narrow_depth, args.layered)

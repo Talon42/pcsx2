@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 
-def check(directory, software=False):
+def check(directory, software=False, narrow_depth=False, layered=False):
     def load(name):
         with Image.open(directory / (name + ".png")) as image:
             if image.size != (640, 480):
@@ -48,6 +48,25 @@ def check(directory, software=False):
                     f"{name}: SSAO brightened the surface")
         else:
             require(delta.crop(right).getbbox() is None, "SMAA changed a uniform region")
+    if narrow_depth:
+        narrow_off, narrow_on = load("narrow-off"), load("narrow-on")
+        require(ImageChops.difference(narrow_off, baseline).getbbox() is None,
+                "narrow depth scene changed the baseline color")
+        delta = ImageChops.difference(narrow_off, narrow_on)
+        require(delta.crop(left).getbbox() is None and delta.crop(flat).getbbox() is None,
+                "narrow depth shaded coplanar color edges or the flat control")
+        shade_count = sum(ImageChops.subtract(narrow_off, narrow_on).crop(right).convert("L").histogram()[1:])
+        require(shade_count >= 30, "missing shallow contact shading on narrow depth range")
+        require(ImageChops.subtract(narrow_on, narrow_off).getbbox() is None,
+                "narrow depth AO brightened the surface")
+        print(f"Narrow depth: {shade_count} darkened depth-region pixels")
+    if layered:
+        layered_off, layered_on = load("layered-off"), load("layered-on")
+        require(ImageChops.difference(layered_off, baseline).getbbox() is None,
+                "empty display layer changed the baseline color")
+        require(ImageChops.difference(layered_on, ao).getbbox() is None,
+                "dual display circuits lost or changed the paired circuit's shading")
+        print("Dual display circuits: paired scene receives identical shading")
     if software:
         sw_off, sw_on = load("sw-off"), load("sw-both")
         require(sw_off.crop(left).convert("L").getextrema() == (16, 248),
@@ -62,5 +81,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--software", action="store_true", help="Also check sw-off.png and sw-both.png")
+    parser.add_argument("--narrow-depth", action="store_true", help="Check the shallow depth-range regression")
+    parser.add_argument("--layered", action="store_true", help="Check the dual display-circuit regression")
     args = parser.parse_args()
-    check(args.directory, args.software)
+    check(args.directory, args.software, args.narrow_depth, args.layered)

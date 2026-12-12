@@ -36,7 +36,7 @@ protected:
 
 	virtual GSTexture* GetOutput(int i, int& y_offset) = 0;
 	virtual GSTexture* GetFeedbackOutput() { return nullptr; }
-	virtual GSTexture* GetOutputDepth(int i, const GSTexture* color, GSVector4i& valid, float& depth_scale) { return nullptr; }
+	virtual GSTexture* GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale) { return nullptr; }
 
 public:
 	GSRenderer();

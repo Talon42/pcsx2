@@ -5,7 +5,10 @@ In PCSX2 Qt, set **Settings → Graphics → Renderer** to **Vulkan**, then open
 game. SMAA is the post-processing SMAA 1x algorithm, not geometry MSAA; it
 takes precedence over FXAA while active. Experimental ambient occlusion uses
 depth associated with the displayed color target and leaves the frame alone
-when that association cannot be established. Test it on a game-by-game basis.
+when that association cannot be established. Display circuits are shaded
+independently using only their own matching depth, before the display merge.
+A partial color/depth size mismatch is clipped to the shared area; ambiguous
+or stale scene depth still bypasses the effect. Test it on a game-by-game basis.
 
 This is an original, deterministic 640×480 progressive scene for this fork's
 version 8 GS state format. No PS2 BIOS, game, save, or external dump is used.
@@ -53,7 +56,15 @@ with F8, and shuts down with F10. Each launch has a separate XDG configuration,
 logs, and a timeout. The optional `--software` pair compares Software against
 itself, never against Vulkan. The checker rejects blank captures, missing
 effects, flat-surface shading, and changes to the no-depth control. It can be
-rerun with `python3 pcsx2-gsrunner/check_effects.py /tmp/pcsx2-effects --software`.
+rerun with:
+```sh
+python3 pcsx2-gsrunner/check_effects.py /tmp/pcsx2-effects \
+  --software --narrow-depth --layered
+```
+
+The narrow-depth fixture uses the same color with a substantially shallower
+depth difference. The layered fixture enables a separate display circuit
+without eligible depth; it must not prevent the paired circuit from shading.
 
 ## Manual check (including Windows)
 
@@ -80,6 +91,12 @@ effect behavior, not GPU cost, gameplay compatibility, or every game's depth
 encoding. Also check an actual game's HUD, camera motion, and menus on the
 target GPU. Missing or ambiguous depth should bypass occlusion. Keep generated
 dumps, logs, and captures outside the repository.
+
+If an actual game shows no change, select **Tools → Save Single Frame GS Dump**
+while the scene is displayed (resume briefly if paused so the dump can finish).
+The dump is written to `snaps` by default. A GS dump replays the captured
+graphics commands without a game ISO, BIOS, or memory card. Don't commit game
+dumps to this repository.
 
 ## Windows memory-card sharing smoke check
 

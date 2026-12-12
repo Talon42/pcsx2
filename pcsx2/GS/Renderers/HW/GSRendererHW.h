@@ -159,7 +159,7 @@ public:
 
 	GSTexture* GetOutput(int i, int& y_offset) override;
 	GSTexture* GetFeedbackOutput() override;
-	GSTexture* GetOutputDepth(int i, const GSTexture* color, GSVector4i& valid, float& depth_scale) override;
+	GSTexture* GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale) override;
 	void ExpandTarget(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r) override;
 	void InvalidateVideoMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r, bool eewrite = false) override;
 	void InvalidateLocalMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r, bool clut = false) override;

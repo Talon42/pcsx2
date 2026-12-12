@@ -1714,6 +1714,16 @@ GSTextureCache::Target* GSTextureCache::GetExactTarget(u32 BP, u32 BW, u32 PSM) 
 	return nullptr;
 }
 
+const GSTextureCache::Target* GSTextureCache::GetRenderTargetForTexture(const GSTexture* texture) const
+{
+	for (const Target* target : m_dst[RenderTarget])
+	{
+		if (target->m_texture == texture)
+			return target;
+	}
+	return nullptr;
+}
+
 GSTextureCache::Target* GSTextureCache::GetTargetWithSharedBits(u32 BP, u32 PSM) const
 {
 	auto& rts = m_dst[GSLocalMemory::m_psm[PSM].depth ? DepthStencil : RenderTarget];

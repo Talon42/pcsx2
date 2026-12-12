@@ -389,39 +389,45 @@ bool GSRenderer::Merge(int field)
 
 	GSVector4 c = GSVector4((int)m_regs->BGCOLOR.R, (int)m_regs->BGCOLOR.G, (int)m_regs->BGCOLOR.B, (int)m_regs->PMODE.ALP) / 255;
 
-	// Do not modify GS framebuffer contents, or shade a composite assembled from unrelated display layers.
-	GSTexture* occluded = nullptr;
-	if (GSConfig.SSAO && g_gs_device->Features().screen_space_ambient_occlusion && !feedback_merge &&
-		(!tex[0] || !tex[1] || tex[0] == tex[1]))
+	// Shade each display source against its own proven depth before merging, never
+	// the composite or the GS framebuffer. Preserve PCRTC feedback unmodified.
+	GSTexture* occluded[2] = {};
+	if (GSConfig.SSAO && g_gs_device->Features().screen_space_ambient_occlusion && !feedback_merge)
 	{
-		const int i = tex[0] ? 0 : 1;
-		GSTexture* const source = tex[i];
-		GSVector4i valid = GSVector4i::zero();
-		float depth_scale = 1.0f;
-		if (GSTexture* depth = GetOutputDepth(i, source, valid, depth_scale))
+		for (int i = 0; i < 2; i++)
 		{
-			const GSVector4 scale = GSVector4(source->GetSize()).xyxy();
-			GSVector4i read_rect(src_gs_read[i] * scale);
-			if (tex[0] && tex[1])
-				read_rect = read_rect.runion(GSVector4i(src_gs_read[1] * scale));
-			valid = valid.rintersect(read_rect);
-			if (valid.width() >= 3 && valid.height() >= 3)
+			GSTexture* const source = tex[i];
+			if (!source)
+				continue;
+			const bool same_source = i == 0 && tex[1] == source;
+			GSVector4i valid = GSVector4i::zero();
+			float depth_scale = 1.0f;
+			if (GSTexture* depth = GetOutputDepth(source, valid, depth_scale))
 			{
-				occluded = g_gs_device->ApplySSAO(source, depth, valid, depth_scale);
-				if (occluded)
+				const GSVector4 scale = GSVector4(source->GetSize()).xyxy();
+				GSVector4i read_rect(src_gs_read[i] * scale);
+				if (same_source)
+					read_rect = read_rect.runion(GSVector4i(src_gs_read[1] * scale));
+				valid = valid.rintersect(read_rect);
+				if (valid.width() >= 3 && valid.height() >= 3)
 				{
-					for (int k = 0; k < 2; k++)
+					occluded[i] = g_gs_device->ApplySSAO(source, depth, valid, depth_scale);
+					if (occluded[i])
 					{
-						if (tex[k] == source)
-							tex[k] = occluded;
+						tex[i] = occluded[i];
+						if (same_source)
+							tex[1] = occluded[i];
 					}
 				}
 			}
+			if (same_source)
+				break;
 		}
 	}
 
 	g_gs_device->Merge(tex, src_gs_read, dst, fs, m_regs->PMODE, m_regs->EXTBUF, c);
-	g_gs_device->Recycle(occluded);
+	g_gs_device->Recycle(occluded[0]);
+	g_gs_device->Recycle(occluded[1]);
 
 	if (isReallyInterlaced() && GSConfig.InterlaceMode != GSInterlaceMode::Off)
 		g_gs_device->Interlace(ds, field ^ field2, mode, offset);
