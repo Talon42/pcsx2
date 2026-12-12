@@ -84,10 +84,13 @@ private:
 	void RoundSpriteOffset();
 
 	bool DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Target* ds, GSTextureCache::Source* tex, bool track_ssao);
+	void PreserveSSAOColorBeforeOverlay(GSTextureCache::Target* rt);
 	bool PreserveSSAODepthBeforeClear(const GSTextureCache::Target* rt, const GSTextureCache::Target* ds);
 	struct SSAODepthSnapshot
 	{
 		std::unique_ptr<GSTexture> texture;
+		std::unique_ptr<GSTexture> scene_color;
+		bool has_scene_color = false;
 		u64 ticket = 0;
 	};
 	SSAODepthSnapshot m_ssao_snapshots[2];
@@ -166,7 +169,7 @@ public:
 
 	GSTexture* GetOutput(int i, int& y_offset) override;
 	GSTexture* GetFeedbackOutput() override;
-	GSTexture* GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale) override;
+	GSTexture* GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale, GSTexture*& scene_color) override;
 	void ExpandTarget(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r) override;
 	void InvalidateVideoMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r, bool eewrite = false) override;
 	void InvalidateLocalMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r, bool clut = false) override;

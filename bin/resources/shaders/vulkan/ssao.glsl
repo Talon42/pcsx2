@@ -2,12 +2,14 @@
 
 layout(set = 0, binding = 0) uniform sampler2D s_color;
 layout(set = 0, binding = 1) uniform sampler2D s_depth;
+layout(set = 0, binding = 2) uniform sampler2D s_scene_color;
 layout(location = 0) out vec4 o_color;
 
 layout(push_constant) uniform Constants
 {
 	ivec4 valid_rect;
 	vec4 params; // upscale X, upscale Y, GS depth scale, quality index
+	vec4 controls; // fade-in weight, overlay comparison enabled, reserved, reserved
 };
 
 const ivec2 directions[] = ivec2[](
@@ -41,6 +43,15 @@ void main()
 	ivec2 hi = min(valid_rect.zw, textureSize(s_depth, 0));
 	if (!IsValid(pixel, lo, hi))
 		return;
+
+	if (controls.y > 0.0)
+	{
+		if (any(greaterThanEqual(pixel, textureSize(s_scene_color, 0))))
+			return;
+		const vec3 original = texelFetch(s_scene_color, pixel, 0).rgb;
+		if (any(greaterThan(abs(o_color.rgb - original), vec3(0.5 / 255.0))))
+			return;
+	}
 
 	// GS depth is reversed (larger Z is closer) and has no known projection.
 	// Restrict the effect to nearby depth values and ignore zero (the usual far clear).
@@ -83,5 +94,5 @@ void main()
 			occlusion += weight * smoothstep(bias, 8.0 * bias, deviation) * nearby;
 		}
 	}
-	o_color.rgb *= 1.0 - preset_strength[quality] * occlusion;
+	o_color.rgb *= 1.0 - preset_strength[quality] * occlusion * controls.x;
 }

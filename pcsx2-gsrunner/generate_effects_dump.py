@@ -67,27 +67,36 @@ def scene(depth, narrow_depth=False, final_clear=None, quality_detail=False):
         # A constant fullscreen draw resets Z at the end of the scene. One
         # variant keeps the scene color; the opaque control replaces it.
         writes.append((0x47, 3 << 16))  # ZTST_ALWAYS
-        if final_clear == "blend":
+        if final_clear in ("blend", "hud"):
             writes.extend(((0x42, 0x80000000A1), (0x00, 3 | 1 << 6)))
         quad(0x0A0A0A, 0, 0, 640, 480, 0, 0)
+        if final_clear == "hud":
+            # Draw opaque white UI after resetting Z. It crosses the depth
+            # recess and must not inherit the scene's contact shading.
+            writes.extend(((0x4E, 160 | 1 << 32), (0x00, 3)))
+            quad(0xE8E8E8, 340, 144, 558, 196, 0, 0)
 
     tag = pack("<QQ", len(writes) | 1 << 15 | 1 << 60, 0xE)
     gif = tag + b"".join(pack("<QQ", value, reg) for reg, value in writes)
     return pack("<BBI", 0, 2, len(gif)) + gif
 
 
-def generate(path, depth, narrow_depth=False, layered=False, final_clear=None, quality_detail=False):
+def generate(path, depth, narrow_depth=False, layered=False, final_clear=None, quality_detail=False, transition=False):
     # GSLzma.cpp accepts the legacy CRC/size header. GSState::Defrost v8
     # reads 4 MiB VRAM plus fixed register state and tolerates trailing padding.
     state_size = 4 * 1024 * 1024 + 4096
     regs = display_registers(layered)
     draw = scene(depth, narrow_depth, final_clear, quality_detail)
+    frames = [draw] * 6
+    if transition:
+        invalid = scene(False)
+        frames = [draw] * 4 + [invalid, draw, invalid] + [draw] * 4
     with path.open("xb") as out:
         out.write(pack("<III", 0, state_size, 8))
         out.write(bytes(state_size - 4))
         out.write(regs)
-        for frame in range(6):
-            out.write(draw)
+        for frame, commands in enumerate(frames):
+            out.write(commands)
             out.write(b"\x03")
             out.write(regs)
             out.write(bytes((1, frame & 1)))
@@ -99,7 +108,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-depth", action="store_true", help="Disable Z writes for the passthrough check")
     parser.add_argument("--narrow-depth", action="store_true", help="Use a small reversed-Z separation")
     parser.add_argument("--layered", action="store_true", help="Enable a separate unpaired display circuit")
-    parser.add_argument("--final-clear", choices=("blend", "opaque"), help="End with a fullscreen Z reset")
+    parser.add_argument("--final-clear", choices=("blend", "opaque", "hud"), help="End with a fullscreen Z reset")
     parser.add_argument("--quality-detail", action="store_true", help="Include faint edges for SMAA preset checks")
+    parser.add_argument("--transition", action="store_true", help="Insert depth dropouts and recovery")
     args = parser.parse_args()
-    generate(args.output, not args.no_depth, args.narrow_depth, args.layered, args.final_clear, args.quality_detail)
+    generate(args.output, not args.no_depth, args.narrow_depth, args.layered, args.final_clear, args.quality_detail, args.transition)

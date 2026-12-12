@@ -81,6 +81,14 @@ def check(directory, software=False, narrow_depth=False, layered=False, final_cl
                 "opaque clear did not replace the scene")
         require(ImageChops.difference(opaque_off, opaque_on).getbbox() is None,
                 "opaque clear retained unrelated depth")
+        hud_off, hud_on = load("hud-clear-off"), load("hud-clear-on")
+        hud = (340, 144, 558, 196)
+        require(hud_off.crop(hud).getextrema() == ((232, 232), (232, 232), (232, 232)),
+                "HUD fixture did not draw its white panel")
+        require(ImageChops.difference(hud_off, hud_on).crop(hud).getbbox() is None,
+                "late HUD inherited the scene's depth shading")
+        require(ImageChops.difference(hud_on, blend_on).crop((320, 210, 590, 370)).getbbox() is None,
+                "HUD masking changed the scene outside the overlay")
         print(f"Late depth clear: {count} shaded pixels after blend, none after opaque replacement")
     if presets:
         names = ("low", "medium", "high", "ultra")

@@ -223,7 +223,7 @@ public:
 
 	bool Create() override;
 	void Destroy() override;
-	GSTexture* ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale) override;
+	GSTexture* ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale, GSTexture* scene_color, float strength) override;
 
 	void ResetAPIState() override;
 	void RestoreAPIState() override;

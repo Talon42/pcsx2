@@ -830,7 +830,7 @@ public:
 	virtual void UpdateCLUTTexture(GSTexture* sTex, u32 offsetX, u32 offsetY, GSTexture* dTex, u32 dOffset, u32 dSize) {}
 
 	/// Returns a temporary presentation texture to recycle after Merge, or nullptr to keep the original.
-	virtual GSTexture* ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale) { return nullptr; }
+	virtual GSTexture* ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale, GSTexture* scene_color, float strength) { return nullptr; }
 
 	virtual void RenderHW(GSHWDrawConfig& config) {}
 

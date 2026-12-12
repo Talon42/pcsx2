@@ -857,7 +857,7 @@ void GSDeviceVK::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float para
 	static_cast<GSTextureVK*>(dTex)->TransitionToLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
-GSTexture* GSDeviceVK::ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale)
+GSTexture* GSDeviceVK::ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale, GSTexture* scene_color, float strength)
 {
 	if (m_ssao_pipeline == VK_NULL_HANDLE)
 	{
@@ -887,9 +887,11 @@ GSTexture* GSDeviceVK::ApplySSAO(GSTexture* color, GSTexture* depth, const GSVec
 	{
 		GSVector4i valid;
 		GSVector4 params;
-	} constants{valid, GSVector4(color->GetScale().x, color->GetScale().y, depth_scale, static_cast<float>(GSConfig.SSAOQuality))};
-	if (!DrawFullscreenPostProcess(m_ssao_pipeline, target, {color, depth, nullptr},
-			{m_point_sampler, m_point_sampler, VK_NULL_HANDLE}, &constants, sizeof(constants)))
+		GSVector4 controls;
+	} constants{valid, GSVector4(color->GetScale().x, color->GetScale().y, depth_scale, static_cast<float>(GSConfig.SSAOQuality)),
+		GSVector4(strength, scene_color ? 1.0f : 0.0f, 0.0f, 0.0f)};
+	if (!DrawFullscreenPostProcess(m_ssao_pipeline, target, {color, depth, scene_color},
+			{m_point_sampler, m_point_sampler, m_point_sampler}, &constants, sizeof(constants)))
 	{
 		Recycle(target);
 		return nullptr;

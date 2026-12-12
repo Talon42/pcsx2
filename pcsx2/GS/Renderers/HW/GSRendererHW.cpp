@@ -330,7 +330,7 @@ GSTexture* GSRendererHW::GetFeedbackOutput()
 	return t;
 }
 
-GSTexture* GSRendererHW::GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale)
+GSTexture* GSRendererHW::GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale, GSTexture*& scene_color)
 {
 	// The display cache may choose a target containing, but not starting at, DISPFB.
 	// Its texture (and the merge's read rectangle) identify the actual coordinates.
@@ -353,7 +353,10 @@ GSTexture* GSRendererHW::GetOutputDepth(const GSTexture* color, GSVector4i& vali
 		for (const SSAODepthSnapshot& snapshot : m_ssao_snapshots)
 		{
 			if (snapshot.ticket == rt->m_ssao_ticket)
+			{
 				depth = snapshot.texture.get();
+				scene_color = snapshot.has_scene_color ? snapshot.scene_color.get() : nullptr;
+			}
 		}
 	}
 	if (!depth)
@@ -4021,6 +4024,8 @@ bool GSRendererHW::DrawPrims(GSTextureCache::Target* color_target, GSTextureCach
 	m_conf.drawlist = (m_conf.require_full_barrier && m_vt.m_primclass == GS_SPRITE_CLASS) ? &m_drawlist : nullptr;
 
 	const bool preserved_depth = track_ssao && PreserveSSAODepthBeforeClear(color_target, depth_target);
+	if (track_ssao && !preserved_depth)
+		PreserveSSAOColorBeforeOverlay(color_target);
 	g_gs_device->RenderHW(m_conf);
 	if (track_ssao)
 		TrackSSAODraw(color_target, depth_target, preserved_depth);
@@ -4081,7 +4086,53 @@ bool GSRendererHW::PreserveSSAODepthBeforeClear(const GSTextureCache::Target* rt
 	slot.texture->SetScale(ds->m_texture->GetScale());
 	g_gs_device->CopyRect(ds->m_texture, slot.texture.get(), GSVector4i(size).zwxy(), 0, 0);
 	slot.ticket = rt->m_ssao_ticket;
+	slot.has_scene_color = false;
 	return true;
+}
+
+void GSRendererHW::PreserveSSAOColorBeforeOverlay(GSTextureCache::Target* rt)
+{
+	const auto& second = m_conf.alpha_second_pass;
+	const bool writes_rgb = (m_conf.colormask.wrgba & 7) != 0 ||
+		(second.enable && (second.colormask.wrgba & 7) != 0);
+	if (!rt || m_conf.rt != rt->m_texture || !rt->m_ssao_ticket || !writes_rgb ||
+		m_conf.depth.zwe || (second.enable && second.depth.zwe))
+	{
+		return;
+	}
+
+	for (SSAODepthSnapshot& snapshot : m_ssao_snapshots)
+	{
+		if (snapshot.ticket != rt->m_ssao_ticket || snapshot.has_scene_color)
+			continue;
+
+		// First color-only draw after the scene's depth teardown. Keep a
+		// reference before the overlay, so the shader can protect only the
+		// pixels the overlay actually writes, not its entire bounding box.
+		GSTexture* const color = rt->m_texture;
+		const GSVector2i size = color->GetSize();
+		if (!snapshot.scene_color || snapshot.scene_color->GetSize() != size ||
+			snapshot.scene_color->GetFormat() != color->GetFormat())
+		{
+			try
+			{
+				snapshot.scene_color.reset(g_gs_device->CreateRenderTarget(size.x, size.y, color->GetFormat(), false));
+			}
+			catch (const std::bad_alloc&)
+			{
+				snapshot.scene_color.reset();
+			}
+		}
+		if (!snapshot.scene_color)
+		{
+			rt->m_ssao_ticket = 0;
+			return;
+		}
+
+		g_gs_device->CopyRect(color, snapshot.scene_color.get(), GSVector4i(size).zwxy(), 0, 0);
+		snapshot.has_scene_color = true;
+		return;
+	}
 }
 
 void GSRendererHW::TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds, bool preserved_depth)

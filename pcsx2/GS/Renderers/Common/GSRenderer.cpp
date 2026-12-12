@@ -61,6 +61,7 @@ GSRenderer::~GSRenderer() = default;
 
 void GSRenderer::Reset(bool hardware_reset)
 {
+	m_ssao_valid_fields[0] = m_ssao_valid_fields[1] = 0;
 	// clear the current display texture
 	if (hardware_reset)
 		g_gs_device->ClearCurrent();
@@ -114,6 +115,7 @@ bool GSRenderer::Merge(int field)
 
 	if (!en[0] && !en[1])
 	{
+		m_ssao_valid_fields[0] = m_ssao_valid_fields[1] = 0;
 		return false;
 	}
 
@@ -378,7 +380,10 @@ bool GSRenderer::Merge(int field)
 	m_real_size = GSVector2i(fs.x, is_interlaced_resolution ? ds.y : fs.y);
 
 	if (!tex[0] && !tex[1])
+	{
+		m_ssao_valid_fields[0] = m_ssao_valid_fields[1] = 0;
 		return false;
+	}
 
 	if ((tex[0] == tex[1]) && (src_out_rect[0] == src_out_rect[1]).alltrue() && (dst[0] == dst[1]).alltrue() && !feedback_merge && !slbg)
 	{
@@ -392,6 +397,8 @@ bool GSRenderer::Merge(int field)
 	// Shade each display source against its own proven depth before merging, never
 	// the composite or the GS framebuffer. Preserve PCRTC feedback unmodified.
 	GSTexture* occluded[2] = {};
+	u8 ao_fields[2] = {};
+	const bool same_ao_size = m_ssao_output_size == fs;
 	if (GSConfig.SSAO && g_gs_device->Features().screen_space_ambient_occlusion && !feedback_merge)
 	{
 		for (int i = 0; i < 2; i++)
@@ -402,7 +409,8 @@ bool GSRenderer::Merge(int field)
 			const bool same_source = i == 0 && tex[1] == source;
 			GSVector4i valid = GSVector4i::zero();
 			float depth_scale = 1.0f;
-			if (GSTexture* depth = GetOutputDepth(source, valid, depth_scale))
+			GSTexture* scene_color = nullptr;
+			if (GSTexture* depth = GetOutputDepth(source, valid, depth_scale, scene_color))
 			{
 				const GSVector4 scale = GSVector4(source->GetSize()).xyxy();
 				GSVector4i read_rect(src_gs_read[i] * scale);
@@ -411,7 +419,13 @@ bool GSRenderer::Merge(int field)
 				valid = valid.rintersect(read_rect);
 				if (valid.width() >= 3 && valid.height() >= 3)
 				{
-					occluded[i] = g_gs_device->ApplySSAO(source, depth, valid, depth_scale);
+					// Reject isolated eligible fields after a cut or a depth
+					// dropout. Ramp back in without blending stale depth or
+					// color history from the previous camera.
+					ao_fields[i] = same_ao_size ? std::min<int>(m_ssao_valid_fields[i] + 1, 3) : 1;
+					const float strength = 0.5f * (ao_fields[i] - 1);
+					if (strength > 0.0f)
+						occluded[i] = g_gs_device->ApplySSAO(source, depth, valid, depth_scale, scene_color, strength);
 					if (occluded[i])
 					{
 						tex[i] = occluded[i];
@@ -425,6 +439,9 @@ bool GSRenderer::Merge(int field)
 		}
 	}
 
+	m_ssao_valid_fields[0] = ao_fields[0];
+	m_ssao_valid_fields[1] = ao_fields[1];
+	m_ssao_output_size = fs;
 	g_gs_device->Merge(tex, src_gs_read, dst, fs, m_regs->PMODE, m_regs->EXTBUF, c);
 	g_gs_device->Recycle(occluded[0]);
 	g_gs_device->Recycle(occluded[1]);

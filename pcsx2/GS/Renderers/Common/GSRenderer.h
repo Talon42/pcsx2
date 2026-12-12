@@ -29,6 +29,8 @@ private:
 	std::string m_snapshot;
 	u32 m_dump_frames = 0;
 	u32 m_skipped_duplicate_frames = 0;
+	u8 m_ssao_valid_fields[2] = {};
+	GSVector2i m_ssao_output_size{0, 0};
 
 protected:
 	GSVector2i m_real_size{0, 0};
@@ -36,7 +38,7 @@ protected:
 
 	virtual GSTexture* GetOutput(int i, int& y_offset) = 0;
 	virtual GSTexture* GetFeedbackOutput() { return nullptr; }
-	virtual GSTexture* GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale) { return nullptr; }
+	virtual GSTexture* GetOutputDepth(const GSTexture* color, GSVector4i& valid, float& depth_scale, GSTexture*& scene_color) { return nullptr; }
 
 public:
 	GSRenderer();

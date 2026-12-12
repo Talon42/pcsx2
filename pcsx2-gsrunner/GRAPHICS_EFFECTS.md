@@ -14,7 +14,11 @@ A partial color/depth size mismatch is clipped to the shared area; ambiguous
 or stale scene depth still bypasses the effect. When a verified scene is followed by a full-screen Z reset that
 leaves the scene visible, preserve the matched depth before the reset.
 Two presentation-only copies are enough for alternating framebuffers; an
-opaque replacement cannot reuse them. Test it on a game-by-game basis.
+opaque replacement cannot reuse them. Once the scene depth has been saved,
+a color reference before the first subsequent overlay keeps those changed
+pixels out of the AO pass. After depth becomes unavailable, a single valid
+field cannot turn AO back on; it ramps back in over consecutive valid fields.
+It never reuses a prior camera's depth for that ramp. Test on a per-game basis.
 
 This is an original, deterministic 640×480 progressive scene for this fork's
 version 8 GS state format. No PS2 BIOS, game, save, or external dump is used.
@@ -72,7 +76,12 @@ The narrow-depth fixture uses the same color with a substantially shallower
 depth difference. The layered fixture enables a separate display circuit
 without eligible depth; it must not prevent the paired circuit from shading.
 The final-clear fixtures compare a scene-preserving fullscreen Z reset, which
-must still show AO, and an opaque replacement, which must not. Add
+must still show AO, and an opaque replacement, which must not. The late HUD
+fixture crosses a recess with a white panel and checks that the panel pixels
+and the scene on either side are handled independently. With
+`generate_effects_dump.py --transition`, the GS runner's individual frame
+captures can also check that isolated depth eligibility after a dropout does
+not produce a flash and that the effect returns on consecutive valid fields. Add
 `--presets` to both the capture runner and checker to verify the quality
 levels render differently and configs with no preset keep the prior defaults.
 
@@ -148,3 +157,13 @@ each other. The existing CTest suites passed. Qt 6.8 in the test environment
 occasionally faulted during icon setup, before Vulkan initialization; those
 attempts were not counted as rendering tests. Gameplay and performance on
 a physical GPU are not covered by the synthetic replay.
+
+
+## Windows video capture
+
+The Windows test ZIP includes the matching FFmpeg 4.4 shared libraries next to
+the executable. The default MP4 records video with the native MPEG-4 encoder
+and sound with AAC. A system install of FFmpeg (or a different major version
+of its DLLs) is not required. The build validates that the DLLs load, checks the
+emulator's required symbols, and writes a sample MP4 with picture and sound.
+Use **Tools → Video Capture** while a game runs to record an actual clip.
