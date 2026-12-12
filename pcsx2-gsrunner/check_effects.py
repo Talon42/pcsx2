@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 
-def check(directory, software=False, narrow_depth=False, layered=False):
+def check(directory, software=False, narrow_depth=False, layered=False, final_clear=False):
     def load(name):
         with Image.open(directory / (name + ".png")) as image:
             if image.size != (640, 480):
@@ -67,6 +67,21 @@ def check(directory, software=False, narrow_depth=False, layered=False):
         require(ImageChops.difference(layered_on, ao).getbbox() is None,
                 "dual display circuits lost or changed the paired circuit's shading")
         print("Dual display circuits: paired scene receives identical shading")
+    if final_clear:
+        blend_off, blend_on = load("blend-clear-off"), load("blend-clear-on")
+        opaque_off, opaque_on = load("opaque-clear-off"), load("opaque-clear-on")
+        delta = ImageChops.difference(blend_off, blend_on)
+        require(blend_off.crop(left).convert("L").getextrema()[0] < blend_off.crop(left).convert("L").getextrema()[1],
+                "the translucent clear destroyed the color scene")
+        require(delta.crop(left).getbbox() is None and delta.crop(flat).getbbox() is None,
+                "saved depth shaded an unrelated flat area")
+        count = sum(ImageChops.subtract(blend_off, blend_on).crop(right).convert("L").histogram()[1:])
+        require(count >= 30, "no retained shading after the blended depth clear")
+        require(opaque_off.getextrema() == ((10, 10), (10, 10), (10, 10)),
+                "opaque clear did not replace the scene")
+        require(ImageChops.difference(opaque_off, opaque_on).getbbox() is None,
+                "opaque clear retained unrelated depth")
+        print(f"Late depth clear: {count} shaded pixels after blend, none after opaque replacement")
     if software:
         sw_off, sw_on = load("sw-off"), load("sw-both")
         require(sw_off.crop(left).convert("L").getextrema() == (16, 248),
@@ -83,5 +98,6 @@ if __name__ == "__main__":
     parser.add_argument("--software", action="store_true", help="Also check sw-off.png and sw-both.png")
     parser.add_argument("--narrow-depth", action="store_true", help="Check the shallow depth-range regression")
     parser.add_argument("--layered", action="store_true", help="Check the dual display-circuit regression")
+    parser.add_argument("--final-clear", action="store_true", help="Check retained depth and opaque replacement")
     args = parser.parse_args()
-    check(args.directory, args.software, args.narrow_depth, args.layered)
+    check(args.directory, args.software, args.narrow_depth, args.layered, args.final_clear)

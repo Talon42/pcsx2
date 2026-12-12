@@ -83,8 +83,15 @@ private:
 	template <bool linear>
 	void RoundSpriteOffset();
 
-	bool DrawPrims(GSTexture* rt, GSTexture* ds, GSTextureCache::Source* tex);
-	void TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds);
+	bool DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Target* ds, GSTextureCache::Source* tex, bool track_ssao);
+	bool PreserveSSAODepthBeforeClear(const GSTextureCache::Target* rt, const GSTextureCache::Target* ds);
+	struct SSAODepthSnapshot
+	{
+		std::unique_ptr<GSTexture> texture;
+		u64 ticket = 0;
+	};
+	SSAODepthSnapshot m_ssao_snapshots[2];
+	void TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds, bool preserved_depth);
 
 	void ResetStates();
 	void SetupIA(const float& sx, const float& sy);

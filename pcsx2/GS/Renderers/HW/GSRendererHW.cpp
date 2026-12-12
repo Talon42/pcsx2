@@ -109,6 +109,8 @@ GSRendererHW::~GSRendererHW()
 
 void GSRendererHW::Destroy()
 {
+	for (SSAODepthSnapshot& snapshot : m_ssao_snapshots)
+		snapshot = {};
 	m_tc->RemoveAll();
 	GSTextureReplacements::Shutdown();
 	GSRenderer::Destroy();
@@ -195,7 +197,11 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
 {
 	GSRenderer::UpdateSettings(old_config);
 	if (old_config.SSAO != GSConfig.SSAO)
+	{
 		m_ssao_enable_ticket = m_ssao_ticket;
+		for (SSAODepthSnapshot& snapshot : m_ssao_snapshots)
+			snapshot = {};
+	}
 	m_mipmap = (GSConfig.HWMipmap >= HWMipmapLevel::Basic);
 	SetTCOffset();
 }
@@ -332,28 +338,43 @@ GSTexture* GSRendererHW::GetOutputDepth(const GSTexture* color, GSVector4i& vali
 	// Retain an unchanged pair for repeated fields without draws. Otherwise require a fresh match,
 	// not geometry from a prior field with an unrelated draw, clear, or post-processing sequence.
 	if (!rt || rt->m_ssao_ticket <= m_ssao_enable_ticket || rt->m_ssao_mixed_depth ||
-		(m_ssao_drew_this_field && rt->m_ssao_field != m_ssao_field) ||
 		!rt->m_dirty.empty() || color->GetState() != GSTexture::State::Dirty || rt->m_ssao_depth.TBW != rt->m_TEX0.TBW)
 	{
 		return nullptr;
 	}
 
 	const GIFRegTEX0& tex = rt->m_ssao_depth;
-	const GSTextureCache::Target* ds = m_tc->GetExactTarget(tex.TBP0, tex.TBW, tex.PSM);
-	if (!ds || ds->m_ssao_ticket != rt->m_ssao_ticket || !ds->m_dirty.empty() ||
-		ds->m_texture->GetState() != GSTexture::State::Dirty || !ds->m_texture->IsDepthStencil() ||
-		ds->m_texture->GetScale() != color->GetScale())
+	GSTexture* depth = nullptr;
+	// A double-buffered game can display the copy from the preceding field
+	// while drawing into the other framebuffer. Never borrow the live Z of
+	// that other framebuffer or carry a snapshot forward to a changed target.
+	if (m_ssao_field - rt->m_ssao_field <= 1)
+	{
+		for (const SSAODepthSnapshot& snapshot : m_ssao_snapshots)
+		{
+			if (snapshot.ticket == rt->m_ssao_ticket)
+				depth = snapshot.texture.get();
+		}
+	}
+	if (!depth)
+	{
+		if (m_ssao_drew_this_field && rt->m_ssao_field != m_ssao_field)
+			return nullptr;
+		const GSTextureCache::Target* ds = m_tc->GetExactTarget(tex.TBP0, tex.TBW, tex.PSM);
+		if (!ds || ds->m_ssao_ticket != rt->m_ssao_ticket || !ds->m_dirty.empty())
+			return nullptr;
+		depth = ds->m_texture;
+	}
+	if (depth->GetState() != GSTexture::State::Dirty || !depth->IsDepthStencil() ||
+		depth->GetScale() != color->GetScale())
 	{
 		return nullptr;
 	}
 
-	valid = GSVector4i(GSVector4(rt->m_ssao_valid) * GSVector4(color->GetScale()).xyxy());
-	// Matching draw provenance, stride and scale establish the pixel mapping.
-	// Color and depth allocations can grow independently; sample only the overlap.
-	valid = valid.rintersect(GSVector4i(0, 0, ds->m_texture->GetWidth(), ds->m_texture->GetHeight()));
+	valid = rt->m_ssao_valid.rintersect(GSVector4i(0, 0, depth->GetWidth(), depth->GetHeight()));
 	// Vulkan's TFX shader stores GS Z multiplied by 2^-32. Expand 16/24-bit Z back to a unit range.
 	depth_scale = static_cast<float>(1u << (8 * GSLocalMemory::m_psm[tex.PSM].fmt));
-	return ds->m_texture;
+	return depth;
 }
 
 void GSRendererHW::Lines2Sprites()
@@ -1941,10 +1962,7 @@ void GSRendererHW::Draw()
 		if (ds && ds->m_texture->GetState() != GSTexture::State::Dirty)
 			ds->m_ssao_ticket = 0;
 	}
-	if (DrawPrims(rt ? rt->m_texture : nullptr, ds ? ds->m_texture : nullptr, m_src) && track_ssao)
-	{
-		TrackSSAODraw(rt, ds);
-	}
+	DrawPrims(rt, ds, m_src, track_ssao);
 
 	//
 
@@ -3511,8 +3529,11 @@ void GSRendererHW::ResetStates()
 	memset(&m_conf, 0, reinterpret_cast<const char*>(&m_conf.cb_vs) - reinterpret_cast<const char*>(&m_conf));
 }
 
-bool GSRendererHW::DrawPrims(GSTexture* rt, GSTexture* ds, GSTextureCache::Source* tex)
+bool GSRendererHW::DrawPrims(GSTextureCache::Target* color_target, GSTextureCache::Target* depth_target,
+	GSTextureCache::Source* tex, bool track_ssao)
 {
+	GSTexture* const rt = color_target ? color_target->m_texture : nullptr;
+	GSTexture* const ds = depth_target ? depth_target->m_texture : nullptr;
 #ifdef ENABLE_OGL_DEBUG
 	const GSVector4i area_out = GSVector4i(m_vt.m_min.p.xyxy(m_vt.m_max.p)).rintersect(GSVector4i(m_context->scissor.in));
 	const GSVector4i area_in = GSVector4i(m_vt.m_min.t.xyxy(m_vt.m_max.t));
@@ -3999,11 +4020,71 @@ bool GSRendererHW::DrawPrims(GSTexture* rt, GSTexture* ds, GSTextureCache::Sourc
 
 	m_conf.drawlist = (m_conf.require_full_barrier && m_vt.m_primclass == GS_SPRITE_CLASS) ? &m_drawlist : nullptr;
 
+	const bool preserved_depth = track_ssao && PreserveSSAODepthBeforeClear(color_target, depth_target);
 	g_gs_device->RenderHW(m_conf);
+	if (track_ssao)
+		TrackSSAODraw(color_target, depth_target, preserved_depth);
 	return true;
 }
 
-void GSRendererHW::TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds)
+bool GSRendererHW::PreserveSSAODepthBeforeClear(const GSTextureCache::Target* rt, const GSTextureCache::Target* ds)
+{
+	if (!rt || !ds || m_conf.rt != rt->m_texture || m_conf.ds != ds->m_texture ||
+		!m_conf.depth.zwe || m_context->TEST.ZTST != ZTST_ALWAYS || m_texture_shuffle || m_channel_shuffle ||
+		rt->m_ssao_field != m_ssao_field || rt->m_ssao_ticket <= m_ssao_enable_ticket || rt->m_ssao_mixed_depth ||
+		!rt->m_dirty.empty() || !ds->m_dirty.empty() || !m_conf.drawarea.rintersect(rt->m_ssao_valid).eq(rt->m_ssao_valid))
+	{
+		return false;
+	}
+
+	// Some games reset Z with a flat full-screen color adjustment immediately
+	// before the HUD. A fixed blend that keeps a positive contribution from
+	// destination RGB preserves the scene geometry; an opaque draw does not.
+	const GIFRegALPHA& blend = m_context->ALPHA;
+	const int destination_weight = ((blend.A == 1) - (blend.B == 1)) * static_cast<int>(blend.FIX) + (blend.D == 1) * 128;
+	const bool writes_rgb = (m_conf.colormask.wrgba & 7) != 0 ||
+		(m_conf.alpha_second_pass.enable && (m_conf.alpha_second_pass.colormask.wrgba & 7) != 0);
+	if (!m_vt.m_eq.z || m_vt.m_min.p.z != 0.0f ||
+		(writes_rgb && (!PRIM->ABE || PRIM->TME || PRIM->FGE || m_vt.m_eq.rgba != 0xFFFF || blend.C != 2 ||
+			destination_weight <= 0 || destination_weight > 256)))
+	{
+		return false;
+	}
+
+	for (const SSAODepthSnapshot& snapshot : m_ssao_snapshots)
+	{
+		if (snapshot.ticket == rt->m_ssao_ticket)
+			return true; // Multiple destructive draws after one scene need only one copy.
+	}
+	if (ds->m_ssao_ticket != rt->m_ssao_ticket || ds->m_texture->GetState() != GSTexture::State::Dirty ||
+		ds->m_texture->GetScale() != rt->m_texture->GetScale())
+	{
+		return false;
+	}
+
+	const GSVector2i size = ds->m_texture->GetSize();
+	SSAODepthSnapshot& slot = m_ssao_snapshots[m_ssao_snapshots[0].ticket <= m_ssao_snapshots[1].ticket ? 0 : 1];
+	if (!slot.texture || slot.texture->GetSize() != size)
+	{
+		try
+		{
+			slot.texture.reset(g_gs_device->CreateDepthStencil(size.x, size.y, ds->m_texture->GetFormat(), false));
+		}
+		catch (const std::bad_alloc&)
+		{
+			return false;
+		}
+	}
+	if (!slot.texture)
+		return false;
+
+	slot.texture->SetScale(ds->m_texture->GetScale());
+	g_gs_device->CopyRect(ds->m_texture, slot.texture.get(), GSVector4i(size).zwxy(), 0, 0);
+	slot.ticket = rt->m_ssao_ticket;
+	return true;
+}
+
+void GSRendererHW::TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds, bool preserved_depth)
 {
 	const auto& second = m_conf.alpha_second_pass;
 	const bool first_rgb = (m_conf.colormask.wrgba & 7) != 0;
@@ -4014,10 +4095,11 @@ void GSRendererHW::TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Tar
 	const u64 previous_depth_ticket = depth_write ? ds->m_ssao_ticket : 0;
 	if (depth_write)
 		ds->m_ssao_ticket = 0;
-	if (!rt || !(first_rgb || second_rgb))
+	const bool color_write = first_rgb || second_rgb;
+	if (preserved_depth || !rt || (!color_write && !depth_write))
 		return;
 
-	if (m_conf.rt != rt->m_texture && m_src && m_src->m_from_target)
+	if (color_write && m_conf.rt != rt->m_texture && m_src && m_src->m_from_target)
 	{
 		// Channel shuffle can redirect the draw to its source target.
 		const GIFRegTEX0& source = m_src->m_from_target_TEX0;
@@ -4037,13 +4119,29 @@ void GSRendererHW::TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Tar
 
 	const bool real_geometry = m_conf.rt == rt->m_texture && !m_texture_shuffle && !m_channel_shuffle &&
 		m_vt.m_primclass == GS_TRIANGLE_CLASS && m_context->TEST.ZTE && m_context->TEST.ZTST >= ZTST_GEQUAL;
-	const bool writes_together = first_rgb == first_depth && second_rgb == second_depth;
-	if (!depth_write || !real_geometry || !writes_together || m_r.width() <= 0 || m_r.height() <= 0)
+	const GIFRegTEX0 z = depth_write ? ds->m_TEX0 : GIFRegTEX0{};
+	const bool same_depth = rt->m_ssao_depth.TBP0 == z.TBP0 &&
+		rt->m_ssao_depth.TBW == z.TBW && rt->m_ssao_depth.PSM == z.PSM;
+	const bool continuing_pair = rt->m_ssao_ticket && rt->m_ssao_ticket == previous_depth_ticket && same_depth;
+	const bool paired_write = (first_rgb && first_depth) || (second_rgb && second_depth);
+	const bool all_passes_paired = first_rgb == first_depth && second_rgb == second_depth;
+	// Use the device draw bounds, which retain subpixel triangles and already
+	// include render scale and scissor. Rounded GS bounds can collapse to zero.
+	const GSVector4i area = m_conf.drawarea;
+	const bool has_area = area.width() > 0 && area.height() > 0;
+	const bool contained = has_area && area.rintersect(rt->m_ssao_valid).eq(area);
+
+	// An alpha-tested material can issue color and Z in different passes. A
+	// matching triangle draw cannot establish depth provenance without a
+	// paired color/Z write, but a local split pass can continue a proven pair.
+	const bool join_pair = depth_write && real_geometry && continuing_pair && (contained || !has_area || paired_write);
+	const bool start_pair = depth_write && real_geometry && paired_write && all_passes_paired && has_area;
+	if (!join_pair && !start_pair)
 	{
-		// Small overlays do not invalidate the whole scene. Full replacements, region shuffles, and
-		// incompatible depth writes are not safe to shade against an earlier draw's depth.
+		// Small overlays do not invalidate the whole scene. Full replacements,
+		// shuffles and incompatible depth writes still invalidate the pair.
 		if (depth_write || m_channel_shuffle || m_texture_shuffle ||
-			(rt->m_ssao_ticket && m_r.rintersect(rt->m_ssao_valid).eq(rt->m_ssao_valid)))
+			(color_write && rt->m_ssao_ticket && has_area && area.rintersect(rt->m_ssao_valid).eq(rt->m_ssao_valid)))
 		{
 			rt->m_ssao_ticket = 0;
 			rt->m_ssao_depth = GIFRegTEX0{};
@@ -4052,19 +4150,15 @@ void GSRendererHW::TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Tar
 		return;
 	}
 
-	const GIFRegTEX0& z = ds->m_TEX0;
-	if (rt->m_ssao_depth.TBW != 0 &&
-		(rt->m_ssao_depth.TBP0 != z.TBP0 || rt->m_ssao_depth.TBW != z.TBW || rt->m_ssao_depth.PSM != z.PSM ||
-			rt->m_ssao_ticket != previous_depth_ticket))
-	{
+	if (rt->m_ssao_depth.TBW != 0 && !continuing_pair)
 		rt->m_ssao_mixed_depth = true;
-	}
 	if (rt->m_ssao_mixed_depth)
 		return;
 
 	rt->m_ssao_ticket = ds->m_ssao_ticket = ++m_ssao_ticket;
 	rt->m_ssao_depth = z;
-	rt->m_ssao_valid = rt->m_ssao_valid.width() > 0 ? rt->m_ssao_valid.runion(m_r) : m_r;
+	if (paired_write && has_area)
+		rt->m_ssao_valid = rt->m_ssao_valid.width() > 0 ? rt->m_ssao_valid.runion(area) : area;
 }
 
 GSRendererHW::CLUTDrawTestResult GSRendererHW::PossibleCLUTDraw()

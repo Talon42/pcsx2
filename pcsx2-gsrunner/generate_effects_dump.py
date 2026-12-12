@@ -22,7 +22,7 @@ def display_registers(layered=False):
     return regs
 
 
-def scene(depth, narrow_depth=False):
+def scene(depth, narrow_depth=False, final_clear=None):
     # One GIF PACKED A+D list. Use distinct framebuffer and depth pages.
     writes = [(0x1A, 1), (0x46, 1), (0x4C, 10 << 16), (0x4E, 160 | (not depth) << 32),
               (0x40, 639 << 16 | 479 << 48), (0x47, 3 << 16)]
@@ -58,17 +58,25 @@ def scene(depth, narrow_depth=False):
         quad(0x999999, 360 + x, 96, 361 + x, 384, wall(x), wall(x + 1))
         quad(0x999999, 539 - x, 96, 540 - x, 384, wall(x + 1), wall(x))
 
+    if final_clear:
+        # A constant fullscreen draw resets Z at the end of the scene. One
+        # variant keeps the scene color; the opaque control replaces it.
+        writes.append((0x47, 3 << 16))  # ZTST_ALWAYS
+        if final_clear == "blend":
+            writes.extend(((0x42, 0x80000000A1), (0x00, 3 | 1 << 6)))
+        quad(0x0A0A0A, 0, 0, 640, 480, 0, 0)
+
     tag = pack("<QQ", len(writes) | 1 << 15 | 1 << 60, 0xE)
     gif = tag + b"".join(pack("<QQ", value, reg) for reg, value in writes)
     return pack("<BBI", 0, 2, len(gif)) + gif
 
 
-def generate(path, depth, narrow_depth=False, layered=False):
+def generate(path, depth, narrow_depth=False, layered=False, final_clear=None):
     # GSLzma.cpp accepts the legacy CRC/size header. GSState::Defrost v8
     # reads 4 MiB VRAM plus fixed register state and tolerates trailing padding.
     state_size = 4 * 1024 * 1024 + 4096
     regs = display_registers(layered)
-    draw = scene(depth, narrow_depth)
+    draw = scene(depth, narrow_depth, final_clear)
     with path.open("xb") as out:
         out.write(pack("<III", 0, state_size, 8))
         out.write(bytes(state_size - 4))
@@ -86,5 +94,6 @@ if __name__ == "__main__":
     parser.add_argument("--no-depth", action="store_true", help="Disable Z writes for the passthrough check")
     parser.add_argument("--narrow-depth", action="store_true", help="Use a small reversed-Z separation")
     parser.add_argument("--layered", action="store_true", help="Enable a separate unpaired display circuit")
+    parser.add_argument("--final-clear", choices=("blend", "opaque"), help="End with a fullscreen Z reset")
     args = parser.parse_args()
-    generate(args.output, not args.no_depth, args.narrow_depth, args.layered)
+    generate(args.output, not args.no_depth, args.narrow_depth, args.layered, args.final_clear)

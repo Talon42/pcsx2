@@ -8,7 +8,10 @@ depth associated with the displayed color target and leaves the frame alone
 when that association cannot be established. Display circuits are shaded
 independently using only their own matching depth, before the display merge.
 A partial color/depth size mismatch is clipped to the shared area; ambiguous
-or stale scene depth still bypasses the effect. Test it on a game-by-game basis.
+or stale scene depth still bypasses the effect. When a verified scene is followed by a full-screen Z reset that
+leaves the scene visible, preserve the matched depth before the reset.
+Two presentation-only copies are enough for alternating framebuffers; an
+opaque replacement cannot reuse them. Test it on a game-by-game basis.
 
 This is an original, deterministic 640×480 progressive scene for this fork's
 version 8 GS state format. No PS2 BIOS, game, save, or external dump is used.
@@ -59,12 +62,14 @@ effects, flat-surface shading, and changes to the no-depth control. It can be
 rerun with:
 ```sh
 python3 pcsx2-gsrunner/check_effects.py /tmp/pcsx2-effects \
-  --software --narrow-depth --layered
+  --software --narrow-depth --layered --final-clear
 ```
 
 The narrow-depth fixture uses the same color with a substantially shallower
 depth difference. The layered fixture enables a separate display circuit
 without eligible depth; it must not prevent the paired circuit from shading.
+The final-clear fixtures compare a scene-preserving fullscreen Z reset, which
+must still show AO, and an opaque replacement, which must not.
 
 ## Manual check (including Windows)
 

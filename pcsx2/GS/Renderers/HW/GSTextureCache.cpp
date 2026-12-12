@@ -806,7 +806,8 @@ void GSTextureCache::ScaleTargetForDisplay(Target* t, const GIFRegTEX0& dispfb, 
 
 	// Take that into consideration to find the extent of the target which will be sampled.
 	GSTexture* old_texture = t->m_texture;
-	const int old_width = static_cast<int>(static_cast<float>(old_texture->GetWidth()) / old_texture->GetScale().x);
+	const GSVector2i old_size = old_texture->GetSize();
+	const int old_width = static_cast<int>(static_cast<float>(old_size.x) / old_texture->GetScale().x);
 	const int old_height = static_cast<int>(static_cast<float>(old_texture->GetHeight()) / old_texture->GetScale().y);
 	const int needed_height = std::min(real_h + y_offset, GSRendererHW::MAX_FRAMEBUFFER_HEIGHT);
 	const int scaled_needed_height = std::max(static_cast<int>(static_cast<float>(needed_height) * old_texture->GetScale().y), old_texture->GetHeight());
@@ -833,6 +834,9 @@ void GSTextureCache::ScaleTargetForDisplay(Target* t, const GIFRegTEX0& dispfb, 
 	g_gs_device->Recycle(old_texture);
 	t->m_texture = new_texture;
 
+	// The existing pixels were copied intact. The display-only uploads below
+	// fill newly exposed space and do not touch the recorded AO rectangle.
+	const u64 old_ssao_ticket = t->m_ssao_ticket;
 	// We unconditionally preload the frame here, because otherwise we'll end up with blackness for one frame (when the expand happens).
 	const int preload_width = t->m_TEX0.TBW * 64;
 	if (old_width < preload_width && old_height < needed_height)
@@ -849,6 +853,9 @@ void GSTextureCache::ScaleTargetForDisplay(Target* t, const GIFRegTEX0& dispfb, 
 			preload_width, needed_height);
 		AddDirtyRectTarget(t, newrect, t->m_TEX0.PSM, t->m_TEX0.TBW);
 	}
+
+	if (t->m_ssao_valid.rintersect(GSVector4i(old_size).zwxy()).eq(t->m_ssao_valid))
+		t->m_ssao_ticket = old_ssao_ticket;
 
 	// Inject the new height back into the cache.
 	GetTargetHeight(t->m_TEX0.TBP0, t->m_TEX0.TBW, t->m_TEX0.PSM, static_cast<u32>(needed_height));

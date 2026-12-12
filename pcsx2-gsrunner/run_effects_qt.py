@@ -133,16 +133,22 @@ def main():
     generate(narrow, True, narrow_depth=True)
     layered = output / "layered.gs"
     generate(layered, True, layered=True)
+    blended_clear = output / "blend-clear.gs"
+    opaque_clear = output / "opaque-clear.gs"
+    generate(blended_clear, True, final_clear="blend")
+    generate(opaque_clear, True, final_clear="opaque")
     for name, dump, aa, ao in (("off", scene, False, False), ("smaa", scene, True, False),
                                ("ssao", scene, False, True), ("both", scene, True, True),
                                ("no-depth", no_depth, False, True),
                                ("narrow-off", narrow, False, False), ("narrow-on", narrow, False, True),
-                               ("layered-off", layered, False, False), ("layered-on", layered, False, True)):
+                               ("layered-off", layered, False, False), ("layered-on", layered, False, True),
+                               ("blend-clear-off", blended_clear, False, False), ("blend-clear-on", blended_clear, False, True),
+                               ("opaque-clear-off", opaque_clear, False, False), ("opaque-clear-on", opaque_clear, False, True)):
         capture(binary, output, name, dump, aa, ao)
     if args.software:
         capture(binary, output, "sw-off", scene, False, False, software=True)
         capture(binary, output, "sw-both", scene, True, True, software=True)
-    check(output, args.software, narrow_depth=True, layered=True)
+    check(output, args.software, narrow_depth=True, layered=True, final_clear=True)
 
 
 if __name__ == "__main__":
