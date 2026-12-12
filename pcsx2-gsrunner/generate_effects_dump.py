@@ -81,7 +81,8 @@ def scene(depth, narrow_depth=False, final_clear=None, quality_detail=False):
     return pack("<BBI", 0, 2, len(gif)) + gif
 
 
-def generate(path, depth, narrow_depth=False, layered=False, final_clear=None, quality_detail=False, transition=False):
+def generate(path, depth, narrow_depth=False, layered=False, final_clear=None, quality_detail=False, transition=False,
+             hold_overlay=False):
     # GSLzma.cpp accepts the legacy CRC/size header. GSState::Defrost v8
     # reads 4 MiB VRAM plus fixed register state and tolerates trailing padding.
     state_size = 4 * 1024 * 1024 + 4096
@@ -91,6 +92,9 @@ def generate(path, depth, narrow_depth=False, layered=False, final_clear=None, q
     if transition:
         invalid = scene(False)
         frames = [draw] * 4 + [invalid, draw, invalid] + [draw] * 4
+    if hold_overlay:
+        overlay = scene(depth, final_clear="hud")
+        frames = [overlay] * 4 + [b""] * 5 + [overlay] * 3
     with path.open("xb") as out:
         out.write(pack("<III", 0, state_size, 8))
         out.write(bytes(state_size - 4))
@@ -111,5 +115,7 @@ if __name__ == "__main__":
     parser.add_argument("--final-clear", choices=("blend", "opaque", "hud"), help="End with a fullscreen Z reset")
     parser.add_argument("--quality-detail", action="store_true", help="Include faint edges for SMAA preset checks")
     parser.add_argument("--transition", action="store_true", help="Insert depth dropouts and recovery")
+    parser.add_argument("--hold-overlay", action="store_true", help="Repeat a HUD framebuffer without drawing")
     args = parser.parse_args()
-    generate(args.output, not args.no_depth, args.narrow_depth, args.layered, args.final_clear, args.quality_detail, args.transition)
+    generate(args.output, not args.no_depth, args.narrow_depth, args.layered, args.final_clear, args.quality_detail,
+             args.transition, args.hold_overlay)

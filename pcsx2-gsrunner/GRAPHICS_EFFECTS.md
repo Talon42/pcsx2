@@ -16,7 +16,10 @@ leaves the scene visible, preserve the matched depth before the reset.
 Two presentation-only copies are enough for alternating framebuffers; an
 opaque replacement cannot reuse them. Once the scene depth has been saved,
 a color reference before the first subsequent overlay keeps those changed
-pixels out of the AO pass. After depth becomes unavailable, a single valid
+pixels out of the AO pass. If the game repeats the same framebuffer while
+drawing pauses, its matched depth and overlay reference remain usable. A new
+snapshot replaces the old one for that framebuffer before evicting a copy
+for the other buffer. After depth becomes unavailable, a single valid
 field cannot turn AO back on; it ramps back in over consecutive valid fields.
 It never reuses a prior camera's depth for that ramp. Test on a per-game basis.
 
@@ -84,6 +87,10 @@ captures can also check that isolated depth eligibility after a dropout does
 not produce a flash and that the effect returns on consecutive valid fields. Add
 `--presets` to both the capture runner and checker to verify the quality
 levels render differently and configs with no preset keep the prior defaults.
+`generate_effects_dump.py --hold-overlay held.gs` renders the scene, repeats
+its unchanged HUD framebuffer for five fields, then resumes drawing.
+In an AO-on GS replay, frames 4–9 should show the same recessed-channel
+shading; the white panel must remain identical to the AO-off replay.
 
 ## Manual check (including Windows)
 

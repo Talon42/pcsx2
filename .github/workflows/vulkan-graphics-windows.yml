@@ -58,13 +58,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item qt-6.4.0-x64.7z
           Pop-Location
-      - name: Build Windows x64
+      - name: Build Windows x64 (AVX2)
         shell: pwsh
         run: |
-          msbuild PCSX2_qt.sln /m /v:m /p:Configuration=Release /p:Platform=x64
+          msbuild PCSX2_qt.sln /m /v:m '/p:Configuration=Release AVX2' /p:Platform=x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Get-ChildItem bin -Recurse -File -Filter 'pcsx2-qt*.exe'
-          if (-not $exe) { throw 'No PCSX2 Qt executable produced' }
+          $exe = Get-ChildItem bin -Recurse -File -Filter 'pcsx2-qtx64-avx2.exe'
+          if (-not $exe) { throw 'No PCSX2 Qt AVX2 executable produced' }
           $exe | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
       - uses: actions/download-artifact@v4
         with:
@@ -100,7 +100,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: PCSX2-NCAA-NEXT-Vulkan-Graphics-Windows-x64
+          name: PCSX2-NCAA-NEXT-Vulkan-Graphics-Windows-x64-AVX2
           path: |
             bin/**
             !bin/**/*.pdb

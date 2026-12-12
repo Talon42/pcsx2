@@ -91,6 +91,7 @@ private:
 		std::unique_ptr<GSTexture> texture;
 		std::unique_ptr<GSTexture> scene_color;
 		bool has_scene_color = false;
+		u32 framebuffer_key = 0;
 		u64 ticket = 0;
 	};
 	SSAODepthSnapshot m_ssao_snapshots[2];

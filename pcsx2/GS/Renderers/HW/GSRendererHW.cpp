@@ -345,18 +345,19 @@ GSTexture* GSRendererHW::GetOutputDepth(const GSTexture* color, GSVector4i& vali
 
 	const GIFRegTEX0& tex = rt->m_ssao_depth;
 	GSTexture* depth = nullptr;
-	// A double-buffered game can display the copy from the preceding field
-	// while drawing into the other framebuffer. Never borrow the live Z of
-	// that other framebuffer or carry a snapshot forward to a changed target.
-	if (m_ssao_field - rt->m_ssao_field <= 1)
+	// A double-buffered game can repeat an unchanged framebuffer for several
+	// fields while a menu opens. A snapshot with its own overlay reference is
+	// safe to reuse for the same target ticket, including the field when draws
+	// resume in the other buffer. Still reject an old snapshot without the
+	// color reference, and never use the other buffer's live depth.
+	const bool recent = m_ssao_field - rt->m_ssao_field <= 1;
+	for (const SSAODepthSnapshot& snapshot : m_ssao_snapshots)
 	{
-		for (const SSAODepthSnapshot& snapshot : m_ssao_snapshots)
+		if (snapshot.ticket == rt->m_ssao_ticket && (recent || snapshot.has_scene_color))
 		{
-			if (snapshot.ticket == rt->m_ssao_ticket)
-			{
-				depth = snapshot.texture.get();
-				scene_color = snapshot.has_scene_color ? snapshot.scene_color.get() : nullptr;
-			}
+			depth = snapshot.texture.get();
+			scene_color = snapshot.has_scene_color ? snapshot.scene_color.get() : nullptr;
+			break;
 		}
 	}
 	if (!depth)
@@ -4068,7 +4069,17 @@ bool GSRendererHW::PreserveSSAODepthBeforeClear(const GSTextureCache::Target* rt
 	}
 
 	const GSVector2i size = ds->m_texture->GetSize();
-	SSAODepthSnapshot& slot = m_ssao_snapshots[m_ssao_snapshots[0].ticket <= m_ssao_snapshots[1].ticket ? 0 : 1];
+	// Replace the old snapshot of the framebuffer being drawn, not the
+	// unchanged buffer that may still be displayed after a pause in draws.
+	const u32 framebuffer_key = rt->m_TEX0.TBP0 | (rt->m_TEX0.TBW << 14) | (rt->m_TEX0.PSM << 20);
+	SSAODepthSnapshot* matching = nullptr;
+	for (SSAODepthSnapshot& snapshot : m_ssao_snapshots)
+	{
+		if (snapshot.ticket && snapshot.framebuffer_key == framebuffer_key)
+			matching = &snapshot;
+	}
+	SSAODepthSnapshot& slot = matching ? *matching :
+		m_ssao_snapshots[m_ssao_snapshots[0].ticket <= m_ssao_snapshots[1].ticket ? 0 : 1];
 	if (!slot.texture || slot.texture->GetSize() != size)
 	{
 		try
@@ -4085,6 +4096,7 @@ bool GSRendererHW::PreserveSSAODepthBeforeClear(const GSTextureCache::Target* rt
 
 	slot.texture->SetScale(ds->m_texture->GetScale());
 	g_gs_device->CopyRect(ds->m_texture, slot.texture.get(), GSVector4i(size).zwxy(), 0, 0);
+	slot.framebuffer_key = framebuffer_key;
 	slot.ticket = rt->m_ssao_ticket;
 	slot.has_scene_color = false;
 	return true;
