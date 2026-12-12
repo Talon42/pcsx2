@@ -124,12 +124,12 @@ private:
 	VkPipeline m_fxaa_pipeline = {};
 	VkDescriptorSetLayout m_fullscreen_post_process_ds_layout = VK_NULL_HANDLE;
 	VkPipelineLayout m_fullscreen_post_process_layout = VK_NULL_HANDLE;
-	std::array<VkPipeline, 3> m_smaa_pipelines = {};
+	std::array<std::array<VkPipeline, 3>, 4> m_smaa_pipelines = {};
 	std::unique_ptr<GSTexture> m_smaa_area;
 	std::unique_ptr<GSTexture> m_smaa_search;
 	std::array<std::unique_ptr<GSTexture>, 3> m_smaa_targets;
 	GSVector2i m_smaa_failed_size{0, 0};
-	bool m_smaa_init_attempted = false;
+	std::array<bool, 4> m_smaa_init_attempted = {};
 	VkPipeline m_shadeboost_pipeline = {};
 
 	std::unordered_map<u32, VkShaderModule> m_tfx_vertex_shaders;
@@ -168,7 +168,7 @@ private:
 	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) final;
 	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
 	bool SMAA() final;
-	bool CreateSMAAResources();
+	bool CreateSMAAResources(int quality);
 	bool ResizeSMAATargets(const GSVector2i& size);
 	std::unique_ptr<GSTexture> LoadSMAALookup(const char* path, int width, int height, int channels);
 

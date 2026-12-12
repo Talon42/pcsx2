@@ -519,6 +519,8 @@ bool Pcsx2Config::GSOptions::OptionsAreEqual(const GSOptions& right) const
 		OpEqu(OverrideTextureBarriers) &&
 		OpEqu(OverrideGeometryShaders) &&
 
+		OpEqu(SMAAQuality) &&
+		OpEqu(SSAOQuality) &&
 		OpEqu(CAS_Sharpness) &&
 		OpEqu(ShadeBoost_Brightness) &&
 		OpEqu(ShadeBoost_Contrast) &&
@@ -710,6 +712,12 @@ void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 	GSSettingIntEx(OverrideTextureBarriers, "OverrideTextureBarriers");
 	GSSettingIntEx(OverrideGeometryShaders, "OverrideGeometryShaders");
 
+	SettingsWrapEntryEx(SMAAQuality, "SMAAQuality");
+	SettingsWrapEntryEx(SSAOQuality, "SSAOQuality");
+	if (SMAAQuality < 0 || SMAAQuality > 3)
+		SMAAQuality = 2;
+	if (SSAOQuality < 0 || SSAOQuality > 2)
+		SSAOQuality = 1;
 	GSSettingInt(ShadeBoost_Brightness);
 	GSSettingInt(ShadeBoost_Contrast);
 	GSSettingInt(ShadeBoost_Saturation);

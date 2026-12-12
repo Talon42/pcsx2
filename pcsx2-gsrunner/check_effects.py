@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 
-def check(directory, software=False, narrow_depth=False, layered=False, final_clear=False):
+def check(directory, software=False, narrow_depth=False, layered=False, final_clear=False, presets=False):
     def load(name):
         with Image.open(directory / (name + ".png")) as image:
             if image.size != (640, 480):
@@ -82,6 +82,25 @@ def check(directory, software=False, narrow_depth=False, layered=False, final_cl
         require(ImageChops.difference(opaque_off, opaque_on).getbbox() is None,
                 "opaque clear retained unrelated depth")
         print(f"Late depth clear: {count} shaded pixels after blend, none after opaque replacement")
+    if presets:
+        names = ("low", "medium", "high", "ultra")
+        levels = [load(f"smaa-{name}") for name in names]
+        require(all(ImageChops.difference(a, b).getbbox() is not None for i, a in enumerate(levels) for b in levels[:i]),
+                "SMAA presets did not produce distinct results")
+        require(ImageChops.difference(levels[2], load("smaa-detail-default")).getbbox() is None,
+                "an older config without a preset did not use SMAA High")
+        detail_off = load("smaa-detail-off")
+        faint_edge = (12, 350, 310, 412)
+        require(ImageChops.difference(detail_off, levels[2]).crop(faint_edge).getbbox() is None and
+                ImageChops.difference(detail_off, levels[3]).crop(faint_edge).getbbox() is not None,
+                "Ultra did not detect the fixture's low-contrast boundary")
+        occlusion = [load(f"ssao-{name}") for name in names[:3]]
+        require(ImageChops.difference(occlusion[1], ao).getbbox() is None,
+                "an older config without a preset did not use AO Medium")
+        shade = [sum(i * n for i, n in enumerate(ImageChops.subtract(baseline, frame).convert("L").histogram()))
+                 for frame in occlusion]
+        require(0 < shade[0] < shade[1] < shade[2], "AO strength did not increase with its quality preset")
+        print(f"Presets: four distinct SMAA images; AO darkening totals {shade}")
     if software:
         sw_off, sw_on = load("sw-off"), load("sw-both")
         require(sw_off.crop(left).convert("L").getextrema() == (16, 248),
@@ -99,5 +118,6 @@ if __name__ == "__main__":
     parser.add_argument("--narrow-depth", action="store_true", help="Check the shallow depth-range regression")
     parser.add_argument("--layered", action="store_true", help="Check the dual display-circuit regression")
     parser.add_argument("--final-clear", action="store_true", help="Check retained depth and opaque replacement")
+    parser.add_argument("--presets", action="store_true", help="Check post-processing presets and legacy defaults")
     args = parser.parse_args()
-    check(args.directory, args.software, args.narrow_depth, args.layered, args.final_clear)
+    check(args.directory, args.software, args.narrow_depth, args.layered, args.final_clear, args.presets)

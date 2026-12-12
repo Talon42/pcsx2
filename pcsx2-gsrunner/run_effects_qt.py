@@ -15,11 +15,16 @@ from check_effects import check
 from generate_effects_dump import generate
 
 
-def capture(binary, output, name, dump, smaa, ssao, software=False):
+def capture(binary, output, name, dump, smaa, ssao, software=False, smaa_quality=None, ao_quality=None):
     profile = output / name
     data = profile / "PCSX2"
     (data / "inis").mkdir(parents=True)
     settings = data / "inis" / "PCSX2.ini"
+    presets = ""
+    if smaa_quality is not None:
+        presets += f"SMAAQuality = {smaa_quality}\n"
+    if ao_quality is not None:
+        presets += f"SSAOQuality = {ao_quality}\n"
     settings.write_text(f"""[UI]
 SettingsVersion = 1
 ConfirmShutdown = false
@@ -33,7 +38,7 @@ ScreenshotFormat = 0
 fxaa = false
 smaa = {str(smaa).lower()}
 ssao = {str(ssao).lower()}
-
+{presets}
 [Hotkeys]
 Screenshot = Keyboard/F8
 ShutdownVM = Keyboard/F10
@@ -118,6 +123,7 @@ def main():
     parser.add_argument("binary", type=Path, help="Path to non-portable pcsx2-qt")
     parser.add_argument("output", type=Path, help="New directory for captures and logs")
     parser.add_argument("--software", action="store_true", help="Also compare software rendering with both toggles off/on")
+    parser.add_argument("--presets", action="store_true", help="Also verify selectable post-processing presets")
     args = parser.parse_args()
     binary, output = args.binary.resolve(), args.output.resolve()
     if sys.platform != "linux" or not binary.is_file() or (binary.parent / "portable.ini").exists():
@@ -148,7 +154,16 @@ def main():
     if args.software:
         capture(binary, output, "sw-off", scene, False, False, software=True)
         capture(binary, output, "sw-both", scene, True, True, software=True)
-    check(output, args.software, narrow_depth=True, layered=True, final_clear=True)
+    if args.presets:
+        detail = output / "quality-detail.gs"
+        generate(detail, True, quality_detail=True)
+        for quality, name in enumerate(("low", "medium", "high", "ultra")):
+            capture(binary, output, f"smaa-{name}", detail, True, False, smaa_quality=quality)
+        capture(binary, output, "smaa-detail-off", detail, False, False)
+        capture(binary, output, "smaa-detail-default", detail, True, False)
+        for quality, name in enumerate(("low", "medium", "high")):
+            capture(binary, output, f"ssao-{name}", scene, False, True, ao_quality=quality)
+    check(output, args.software, narrow_depth=True, layered=True, final_clear=True, presets=args.presets)
 
 
 if __name__ == "__main__":

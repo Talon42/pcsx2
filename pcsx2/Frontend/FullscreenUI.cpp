@@ -3259,11 +3259,17 @@ void FullscreenUI::DrawGraphicsSettingsPage()
 
 		DrawToggleSetting(bsi, "FXAA", "Enables FXAA post-processing shader.", "EmuCore/GS", "fxaa", false);
 		const bool vulkan_selected = renderer == GSRendererType::VK;
+		static constexpr const char* s_smaa_quality[] = {"Low", "Medium", "High", "Ultra"};
+		static constexpr const char* s_ssao_quality[] = {"Low", "Medium", "High"};
 		DrawToggleSetting(bsi, "SMAA", "Vulkan-only morphological anti-aliasing. When enabled, SMAA takes precedence over FXAA.",
 			"EmuCore/GS", "smaa", false, vulkan_selected, false);
+		DrawIntListSetting(bsi, "SMAA Quality", "Controls edge sensitivity and search distance. Does not use MSAA.",
+			"EmuCore/GS", "SMAAQuality", 2, s_smaa_quality, std::size(s_smaa_quality), 0, vulkan_selected);
 		DrawToggleSetting(bsi, "Ambient Occlusion (Experimental)",
 			"Vulkan-only screen-space ambient occlusion. Results depend on the game's depth buffer and may be unavailable for some games.",
 			"EmuCore/GS", "ssao", false, vulkan_selected, false);
+		DrawIntListSetting(bsi, "Ambient Occlusion Intensity", "Controls the amount and radius of contact shading.",
+			"EmuCore/GS", "SSAOQuality", 1, s_ssao_quality, std::size(s_ssao_quality), 0, vulkan_selected);
 		DrawIntListSetting(bsi, "Contrast Adaptive Sharpening", "Enables FidelityFX Contrast Adaptive Sharpening.", "EmuCore/GS", "CASMode",
 			static_cast<int>(GSCASMode::Disabled), s_cas_options, std::size(s_cas_options));
 		DrawIntSpinBoxSetting(bsi, "CAS Sharpness", "Determines the intensity the sharpening effect in CAS post-processing.", "EmuCore/GS",

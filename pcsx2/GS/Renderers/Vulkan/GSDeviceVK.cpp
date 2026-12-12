@@ -887,7 +887,7 @@ GSTexture* GSDeviceVK::ApplySSAO(GSTexture* color, GSTexture* depth, const GSVec
 	{
 		GSVector4i valid;
 		GSVector4 params;
-	} constants{valid, GSVector4(color->GetScale().x, color->GetScale().y, depth_scale, 0.0f)};
+	} constants{valid, GSVector4(color->GetScale().x, color->GetScale().y, depth_scale, static_cast<float>(GSConfig.SSAOQuality))};
 	if (!DrawFullscreenPostProcess(m_ssao_pipeline, target, {color, depth, nullptr},
 			{m_point_sampler, m_point_sampler, VK_NULL_HANDLE}, &constants, sizeof(constants)))
 	{
@@ -1882,26 +1882,31 @@ std::unique_ptr<GSTexture> GSDeviceVK::LoadSMAALookup(const char* path, int widt
 	return texture;
 }
 
-bool GSDeviceVK::CreateSMAAResources()
+bool GSDeviceVK::CreateSMAAResources(int quality)
 {
 	const std::optional<std::string> reference = Host::ReadResourceFileToString("shaders/vulkan/smaa/reference.glsl");
 	const std::optional<std::string> passes = Host::ReadResourceFileToString("shaders/vulkan/smaa/passes.glsl");
 	if (!reference || !passes)
 		return false;
 
-	EndRenderPass();
-	auto area = LoadSMAALookup("shaders/vulkan/smaa/area.lut", 160, 560, 2);
-	auto search = LoadSMAALookup("shaders/vulkan/smaa/search.lut", 64, 16, 1);
-	if (!area || !search)
-		return false;
+	if (!m_smaa_area || !m_smaa_search)
+	{
+		EndRenderPass();
+		auto area = LoadSMAALookup("shaders/vulkan/smaa/area.lut", 160, 560, 2);
+		auto search = LoadSMAALookup("shaders/vulkan/smaa/search.lut", 64, 16, 1);
+		if (!area || !search)
+			return false;
+		m_smaa_area = std::move(area);
+		m_smaa_search = std::move(search);
+	}
 
-	const std::string declarations = R"(
+	static constexpr const char* preset_names[] = {"LOW", "MEDIUM", "HIGH", "ULTRA"};
+	const std::string declarations = std::string(R"(
 layout(push_constant) uniform SMAAMetrics { vec4 target; } smaa_metrics;
 #define SMAA_RT_METRICS smaa_metrics.target
 #define SMAA_GLSL_4 1
-#define SMAA_PRESET_HIGH 1
-)";
-	decltype(m_smaa_pipelines) pipelines{};
+#define SMAA_PRESET_)") + preset_names[quality] + " 1\n";
+	std::array<VkPipeline, 3> pipelines{};
 	ScopedGuard pipeline_guard([&pipelines]() {
 		for (VkPipeline& pipeline : pipelines)
 			Vulkan::Util::SafeDestroyPipeline(pipeline);
@@ -1915,10 +1920,8 @@ layout(push_constant) uniform SMAAMetrics { vec4 target; } smaa_metrics;
 		Vulkan::Util::SetObjectName(g_vulkan_context->GetDevice(), pipelines[pass], "SMAA 1x pass %u", pass);
 	}
 
-	m_smaa_pipelines = pipelines;
+	m_smaa_pipelines[quality] = pipelines;
 	pipeline_guard.Cancel();
-	m_smaa_area = std::move(area);
-	m_smaa_search = std::move(search);
 	return true;
 }
 
@@ -1952,16 +1955,18 @@ bool GSDeviceVK::SMAA() try
 	if (!m_current || m_current == m_smaa_targets[2].get())
 		return false;
 
-	if (!m_smaa_init_attempted)
+	const int quality = GSConfig.SMAAQuality;
+	if (!m_smaa_init_attempted[quality])
 	{
-		m_smaa_init_attempted = true;
-		if (!CreateSMAAResources())
+		m_smaa_init_attempted[quality] = true;
+		if (!CreateSMAAResources(quality))
 		{
 			Console.Warning("Vulkan: SMAA is unavailable; continuing without SMAA.");
 			Host::AddKeyedOSDMessage("VulkanSMAAUnavailable", "Vulkan SMAA could not be initialized.");
 		}
 	}
-	if (!m_smaa_pipelines.back())
+	const auto& pipelines = m_smaa_pipelines[quality];
+	if (!pipelines.back())
 		return false;
 
 	const GSVector2i size = m_current->GetSize();
@@ -1974,10 +1979,10 @@ bool GSDeviceVK::SMAA() try
 	GSTexture* const weights = m_smaa_targets[1].get();
 	GSTexture* const blended = m_smaa_targets[2].get();
 	// Edge detection discards flat pixels. Clear its destination to prevent stale edges across frames.
-	if (!DrawFullscreenPostProcess(m_smaa_pipelines[0], edges, {m_current, nullptr, nullptr}, samplers, metrics, sizeof(metrics), true) ||
-		!DrawFullscreenPostProcess(m_smaa_pipelines[1], weights, {edges, m_smaa_area.get(), m_smaa_search.get()},
+	if (!DrawFullscreenPostProcess(pipelines[0], edges, {m_current, nullptr, nullptr}, samplers, metrics, sizeof(metrics), true) ||
+		!DrawFullscreenPostProcess(pipelines[1], weights, {edges, m_smaa_area.get(), m_smaa_search.get()},
 			samplers, metrics, sizeof(metrics)) ||
-		!DrawFullscreenPostProcess(m_smaa_pipelines[2], blended, {m_current, weights, nullptr}, samplers, metrics, sizeof(metrics)))
+		!DrawFullscreenPostProcess(pipelines[2], blended, {m_current, weights, nullptr}, samplers, metrics, sizeof(metrics)))
 	{
 		return false;
 	}
@@ -2154,8 +2159,9 @@ void GSDeviceVK::DestroyResources()
 		target.reset();
 	m_smaa_search.reset();
 	m_smaa_area.reset();
-	for (VkPipeline& pipeline : m_smaa_pipelines)
-		Vulkan::Util::SafeDestroyPipeline(pipeline);
+	for (auto& preset : m_smaa_pipelines)
+		for (VkPipeline& pipeline : preset)
+			Vulkan::Util::SafeDestroyPipeline(pipeline);
 	Vulkan::Util::SafeDestroyPipelineLayout(m_fullscreen_post_process_layout);
 	Vulkan::Util::SafeDestroyDescriptorSetLayout(m_fullscreen_post_process_ds_layout);
 

@@ -22,7 +22,7 @@ def display_registers(layered=False):
     return regs
 
 
-def scene(depth, narrow_depth=False, final_clear=None):
+def scene(depth, narrow_depth=False, final_clear=None, quality_detail=False):
     # One GIF PACKED A+D list. Use distinct framebuffer and depth pages.
     writes = [(0x1A, 1), (0x46, 1), (0x4C, 10 << 16), (0x4E, 160 | (not depth) << 32),
               (0x40, 639 << 16 | 479 << 48), (0x47, 3 << 16)]
@@ -47,6 +47,11 @@ def scene(depth, narrow_depth=False, final_clear=None):
     # High contrast, shallow diagonals on a flat surface (AA only).
     triangle(0xF8F8F8, (30, 52, base), (293, 146, base), (76, 347, base))
     triangle(0x101010, (75, 126, base), (250, 156, base), (96, 277, base))
+    if quality_detail:
+        # Low contrast boundary distinguishable by the Ultra edge threshold.
+        triangle(0xABABAB, (35, 351, base), (292, 402, base), (96, 410, base))
+        # Visible to Medium but below the Low edge threshold.
+        triangle(0xB8B8B8, (35, 419, base), (285, 444, base), (118, 475, base))
     # A recessed channel, deliberately invisible in RGB. Only a real depth
     # consumer can produce shading here. Map the curved walls via reciprocal Z.
     def wall(x):
@@ -71,12 +76,12 @@ def scene(depth, narrow_depth=False, final_clear=None):
     return pack("<BBI", 0, 2, len(gif)) + gif
 
 
-def generate(path, depth, narrow_depth=False, layered=False, final_clear=None):
+def generate(path, depth, narrow_depth=False, layered=False, final_clear=None, quality_detail=False):
     # GSLzma.cpp accepts the legacy CRC/size header. GSState::Defrost v8
     # reads 4 MiB VRAM plus fixed register state and tolerates trailing padding.
     state_size = 4 * 1024 * 1024 + 4096
     regs = display_registers(layered)
-    draw = scene(depth, narrow_depth, final_clear)
+    draw = scene(depth, narrow_depth, final_clear, quality_detail)
     with path.open("xb") as out:
         out.write(pack("<III", 0, state_size, 8))
         out.write(bytes(state_size - 4))
@@ -95,5 +100,6 @@ if __name__ == "__main__":
     parser.add_argument("--narrow-depth", action="store_true", help="Use a small reversed-Z separation")
     parser.add_argument("--layered", action="store_true", help="Enable a separate unpaired display circuit")
     parser.add_argument("--final-clear", choices=("blend", "opaque"), help="End with a fullscreen Z reset")
+    parser.add_argument("--quality-detail", action="store_true", help="Include faint edges for SMAA preset checks")
     args = parser.parse_args()
-    generate(args.output, not args.no_depth, args.narrow_depth, args.layered, args.final_clear)
+    generate(args.output, not args.no_depth, args.narrow_depth, args.layered, args.final_clear, args.quality_detail)

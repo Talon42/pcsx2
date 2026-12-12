@@ -3,7 +3,10 @@
 In PCSX2 Qt, set **Settings → Graphics → Renderer** to **Vulkan**, then open
 **Post-Processing**. SMAA and Ambient Occlusion default off and can be set per
 game. SMAA is the post-processing SMAA 1x algorithm, not geometry MSAA; it
-takes precedence over FXAA while active. Experimental ambient occlusion uses
+takes precedence over FXAA while active. SMAA Quality uses the reference
+Low, Medium, High and Ultra presets; High matches previous builds. Ambient
+Occlusion Intensity offers Low, Medium and High; Medium matches the previous
+effect and High casts stronger and wider contact shading. Experimental ambient occlusion uses
 depth associated with the displayed color target and leaves the frame alone
 when that association cannot be established. Display circuits are shaded
 independently using only their own matching depth, before the display merge.
@@ -69,7 +72,9 @@ The narrow-depth fixture uses the same color with a substantially shallower
 depth difference. The layered fixture enables a separate display circuit
 without eligible depth; it must not prevent the paired circuit from shading.
 The final-clear fixtures compare a scene-preserving fullscreen Z reset, which
-must still show AO, and an opaque replacement, which must not.
+must still show AO, and an opaque replacement, which must not. Add
+`--presets` to both the capture runner and checker to verify the quality
+levels render differently and configs with no preset keep the prior defaults.
 
 ## Manual check (including Windows)
 

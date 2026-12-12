@@ -752,6 +752,8 @@ struct Pcsx2Config
 		int OverrideGeometryShaders{-1};
 
 		int CAS_Sharpness{50};
+		int SMAAQuality{2}; // High: legacy SMAA behavior
+		int SSAOQuality{1}; // Medium: legacy AO behavior
 		int ShadeBoost_Brightness{50};
 		int ShadeBoost_Contrast{50};
 		int ShadeBoost_Saturation{50};

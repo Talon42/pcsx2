@@ -7,7 +7,7 @@ layout(location = 0) out vec4 o_color;
 layout(push_constant) uniform Constants
 {
 	ivec4 valid_rect;
-	vec4 params; // upscale X, upscale Y, GS depth scale, reserved
+	vec4 params; // upscale X, upscale Y, GS depth scale, quality index
 };
 
 const ivec2 directions[] = ivec2[](
@@ -60,10 +60,13 @@ void main()
 		LocalSlope(z, ReadDepth(clamp(pixel - dx, lo, hi - 1)), ReadDepth(clamp(pixel + dx, lo, hi - 1)), 0.018 * z),
 		LocalSlope(z, ReadDepth(clamp(pixel - dy, lo, hi - 1)), ReadDepth(clamp(pixel + dy, lo, hi - 1)), 0.018 * z));
 
+	const ivec2 preset_radii[] = ivec2[](ivec2(1, 4), ivec2(2, 7), ivec2(3, 10));
+	const float preset_strength[] = float[](0.27, 0.48, 0.66);
+	int quality = clamp(int(params.w), 0, 2);
 	float occlusion = 0.0;
 	for (int ring = 0; ring < 2; ring++)
 	{
-		int radius = ring == 0 ? 2 : 7;
+		int radius = preset_radii[quality][ring];
 		float weight = ring == 0 ? 0.65 / 8.0 : 0.35 / 8.0;
 		for (int i = 0; i < 8; i++)
 		{
@@ -80,5 +83,5 @@ void main()
 			occlusion += weight * smoothstep(bias, 8.0 * bias, deviation) * nearby;
 		}
 	}
-	o_color.rgb *= 1.0 - 0.48 * occlusion;
+	o_color.rgb *= 1.0 - preset_strength[quality] * occlusion;
 }

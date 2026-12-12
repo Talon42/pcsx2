@@ -139,6 +139,8 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsDialog* dialog, QWidget* 
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_ui.fxaa, "EmuCore/GS", "fxaa", false);
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_ui.smaa, "EmuCore/GS", "smaa", false);
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_ui.ssao, "EmuCore/GS", "ssao", false);
+	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_ui.smaaQuality, "EmuCore/GS", "SMAAQuality", 2);
+	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_ui.ssaoQuality, "EmuCore/GS", "SSAOQuality", 1);
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_ui.shadeBoost, "EmuCore/GS", "ShadeBoost", false);
 	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_ui.shadeBoostBrightness, "EmuCore/GS", "ShadeBoost_Brightness", false);
 	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_ui.shadeBoostContrast, "EmuCore/GS", "ShadeBoost_Contrast", false);
@@ -591,6 +593,10 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsDialog* dialog, QWidget* 
 		dialog->registerWidgetHelp(m_ui.smaa, tr("SMAA"), tr("Unchecked"),
 			tr("Applies Subpixel Morphological Anti-Aliasing on the Vulkan renderer. When enabled, SMAA takes precedence over FXAA."));
 
+		dialog->registerWidgetHelp(m_ui.smaaQuality, tr("SMAA Quality"), tr("High"),
+			tr("Higher presets detect finer edges and search further. This is still SMAA 1x, not MSAA."));
+		dialog->registerWidgetHelp(m_ui.ssaoQuality, tr("Ambient Occlusion Intensity"), tr("Medium"),
+			tr("Higher presets increase the amount and radius of contact shading."));
 		dialog->registerWidgetHelp(m_ui.ssao, tr("Ambient Occlusion"), tr("Unchecked"),
 			tr("Applies experimental screen-space ambient occlusion on the Vulkan renderer. Results depend on the game's depth buffer and may be unavailable for some games."));
 
@@ -900,6 +906,8 @@ void GraphicsSettingsWidget::updateRendererDependentOptions()
 	// These post-processing effects are implemented only for Vulkan.
 	m_ui.smaa->setEnabled(type == GSRendererType::VK);
 	m_ui.ssao->setEnabled(type == GSRendererType::VK);
+	m_ui.smaaQuality->setEnabled(type == GSRendererType::VK);
+	m_ui.ssaoQuality->setEnabled(type == GSRendererType::VK);
 
 	// populate adapters
 	HostDisplay::AdapterAndModeList modes;
