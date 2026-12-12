@@ -1,0 +1,79 @@
+"""Build a tiny, original GS replay for Vulkan post-processing checks; no game or BIOS."""
+
+import argparse
+from pathlib import Path
+from struct import pack, pack_into
+
+
+def display_registers():
+    # GSPrivRegSet: progressive 640x480, one PSMCT32 output at block 0.
+    regs = bytearray(8192)
+    pack_into("<Q", regs, 0x00, 0xFF62)  # PMODE: circuit 2 only
+    pack_into("<Q", regs, 0x10, 32 << 3 | 2 << 21)  # SMODE1: 480p
+    pack_into("<Q", regs, 0x90, 10 << 9)  # DISPFB2: stride 10 * 64
+    pack_into("<Q", regs, 0xA0, 232 | 35 << 12 | 1 << 23 | 1279 << 32 | 479 << 44)
+    return regs
+
+
+def scene(depth):
+    # One GIF PACKED A+D list. Use distinct framebuffer and depth pages.
+    writes = [(0x1A, 1), (0x46, 1), (0x4C, 10 << 16), (0x4E, 160 | (not depth) << 32),
+              (0x40, 639 << 16 | 479 << 48), (0x47, 3 << 16)]
+
+    def triangle(color, *vertices):
+        writes.append((0x01, 0x3F80000080000000 | color))
+        for x, y, z in vertices:
+            writes.append((0x05, x << 4 | y << 20 | z << 32))
+
+    def quad(color, x0, y0, x1, y1, left, right):
+        a, b = (x0, y0, left), (x1, y0, right)
+        c, d = (x1, y1, right), (x0, y1, left)
+        triangle(color, a, b, c)
+        triangle(color, a, c, d)
+
+    writes.append((0x00, 3))  # triangle list
+    base = 0x40000000
+    quad(0x999999, 0, 0, 640, 480, base, base)
+    if depth:
+        writes.append((0x47, 5 << 16))  # GEQUAL: larger GS Z is closer
+
+    # High contrast, shallow diagonals on a flat surface (AA only).
+    triangle(0xF8F8F8, (30, 52, base), (293, 146, base), (76, 347, base))
+    triangle(0x101010, (75, 126, base), (250, 156, base), (96, 277, base))
+    # A recessed channel, deliberately invisible in RGB. Only a real depth
+    # consumer can produce shading here. Map the curved walls via reciprocal Z.
+    def wall(x):
+        return base + round(0x10000000 * ((1 / (1 + (x / 65))) - 0.5))
+
+    for x in range(65):
+        quad(0x999999, 360 + x, 96, 361 + x, 384, wall(x), wall(x + 1))
+        quad(0x999999, 539 - x, 96, 540 - x, 384, wall(x + 1), wall(x))
+
+    tag = pack("<QQ", len(writes) | 1 << 15 | 1 << 60, 0xE)
+    gif = tag + b"".join(pack("<QQ", value, reg) for reg, value in writes)
+    return pack("<BBI", 0, 2, len(gif)) + gif
+
+
+def generate(path, depth):
+    # GSLzma.cpp accepts the legacy CRC/size header. GSState::Defrost v8
+    # reads 4 MiB VRAM plus fixed register state and tolerates trailing padding.
+    state_size = 4 * 1024 * 1024 + 4096
+    regs = display_registers()
+    draw = scene(depth)
+    with path.open("xb") as out:
+        out.write(pack("<III", 0, state_size, 8))
+        out.write(bytes(state_size - 4))
+        out.write(regs)
+        for frame in range(6):
+            out.write(draw)
+            out.write(b"\x03")
+            out.write(regs)
+            out.write(bytes((1, frame & 1)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="New .gs file")
+    parser.add_argument("--no-depth", action="store_true", help="Disable Z writes for the passthrough check")
+    args = parser.parse_args()
+    generate(args.output, not args.no_depth)

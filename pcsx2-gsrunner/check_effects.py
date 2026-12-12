@@ -1,0 +1,66 @@
+"""Check native-resolution PNGs captured from generate_effects_dump.py."""
+
+import argparse
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+
+def check(directory, software=False):
+    def load(name):
+        with Image.open(directory / (name + ".png")) as image:
+            if image.size != (640, 480):
+                raise ValueError(f"{name}: expected 640x480 native output, got {image.size}")
+            return image.convert("RGB")
+
+    def require(condition, message):
+        if not condition:
+            raise ValueError(message)
+
+    baseline, aa, ao, both, no_z = map(load, ("off", "smaa", "ssao", "both", "no-depth"))
+    # The recessed surface has the same albedo as the background. The two
+    # triangles are strictly coplanar and have no depth discontinuities.
+    left = (12, 24, 310, 372)
+    right = (320, 48, 592, 432)
+    flat = (48, 416, 580, 464)
+    require(baseline.crop(right).convert("L").getextrema() == (153, 153),
+            "wrong fixture, unexpected color correction or non-uniform background")
+    require(baseline.crop(left).convert("L").getextrema() == (16, 248),
+            "missing contrast triangles or unexpected output range")
+    require(ImageChops.difference(no_z, baseline).getbbox() is None,
+            "SSAO changed the image without a depth target")
+    for name, image in (("smaa", aa), ("ssao", ao), ("both", both)):
+        delta = ImageChops.difference(baseline, image)
+        require(delta.crop(flat).getbbox() is None, f"{name}: changed an unrelated flat region")
+        edge_count = sum(delta.crop(left).convert("L").histogram()[2:])
+        shade_count = sum(ImageChops.subtract(baseline, image).crop(right).convert("L").histogram()[1:])
+        print(f"{name}: {edge_count} changed edge pixels, {shade_count} darkened depth-region pixels")
+        if name != "ssao":
+            require(30 <= edge_count <= 12000, f"{name}: missing or excessive AA changes")
+            midtones = image.crop(left).convert("L").histogram()
+            require(sum(midtones[18:152] + midtones[155:247]) > 30,
+                    f"{name}: expected blended edge colors")
+        else:
+            require(edge_count == 0, "SSAO shaded a flat color edge instead of using depth")
+        if name != "smaa":
+            require(shade_count >= 30, f"{name}: missing depth-based contact shading")
+            require(ImageChops.subtract(image, baseline).crop(right).getbbox() is None,
+                    f"{name}: SSAO brightened the surface")
+        else:
+            require(delta.crop(right).getbbox() is None, "SMAA changed a uniform region")
+    if software:
+        sw_off, sw_on = load("sw-off"), load("sw-both")
+        require(sw_off.crop(left).convert("L").getextrema() == (16, 248),
+                "software renderer did not draw the fixture")
+        require(ImageChops.difference(sw_off, sw_on).getbbox() is None,
+                "Vulkan effects changed the software renderer")
+        print("Software fallback: no differences with both effects enabled")
+    print("PASS: native Vulkan effect captures")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--software", action="store_true", help="Also check sw-off.png and sw-both.png")
+    args = parser.parse_args()
+    check(args.directory, args.software)

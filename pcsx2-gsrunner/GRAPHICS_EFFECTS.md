@@ -1,0 +1,106 @@
+# Vulkan effects replay
+
+In PCSX2 Qt, set **Settings → Graphics → Renderer** to **Vulkan**, then open
+**Post-Processing**. SMAA and Ambient Occlusion default off and can be set per
+game. SMAA is the post-processing SMAA 1x algorithm, not geometry MSAA; it
+takes precedence over FXAA while active. Experimental ambient occlusion uses
+depth associated with the displayed color target and leaves the frame alone
+when that association cannot be established. Test it on a game-by-game basis.
+
+This is an original, deterministic 640×480 progressive scene for this fork's
+version 8 GS state format. No PS2 BIOS, game, save, or external dump is used.
+It draws a pair of contrasting triangles at constant depth and a recessed
+channel with curved walls and uniform color. The right side is deliberately
+blank without ambient occlusion. The control replay masks depth writes.
+
+## Automated Linux check
+
+Build the Qt frontend with Vulkan enabled and the resource directory beside
+the executable. Use a **non-portable** build (no adjacent `portable.ini`).
+Install Python 3 with Pillow, Xvfb, xauth, xdotool, and a Vulkan driver. Mesa
+lavapipe is useful on CPU-only machines; that still exercises the Vulkan
+renderer, not PCSX2's Software renderer.
+
+From the repository root, using a new output directory:
+
+```sh
+xvfb-run -a python3 -B pcsx2-gsrunner/run_effects_qt.py \
+  build/bin/pcsx2-qt /tmp/pcsx2-effects --software
+```
+
+If already using a dedicated virtual display, omit `xvfb-run -a`. To exercise
+an installed Vulkan validation layer, set
+`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and confirm it loads. The
+runner focuses the emulator window with xdotool, takes internal screenshots
+with F8, and shuts down with F10. Each launch has a separate XDG configuration,
+logs, and a timeout. The optional `--software` pair compares Software against
+itself, never against Vulkan. The checker rejects blank captures, missing
+effects, flat-surface shading, and changes to the no-depth control. It can be
+rerun with `python3 pcsx2-gsrunner/check_effects.py /tmp/pcsx2-effects --software`.
+
+## Manual check (including Windows)
+
+```sh
+python pcsx2-gsrunner/generate_effects_dump.py effects.gs
+python pcsx2-gsrunner/generate_effects_dump.py --no-depth no-depth.gs
+```
+
+Open the file in PCSX2 Qt or pass its path to the executable. It loops until
+shutdown. Select Vulkan and native resolution. Disable FXAA, sharpening,
+other filters and color adjustments. Use internal-resolution, uncorrected PNG
+screenshots, not desktop captures. Save the following F8 images together:
+
+| Replay | SMAA | Ambient occlusion | File | Expected result |
+| --- | --- | --- | --- | --- |
+| effects.gs | Off | Off | off.png | Hard diagonals, flat gray on the right |
+| effects.gs | On | Off | smaa.png | Blended diagonals only |
+| effects.gs | Off | On | ssao.png | Contact shading on the right only |
+| effects.gs | On | On | both.png | Both effects |
+| no-depth.gs | Off | On | no-depth.png | Same as off.png |
+
+Run `python pcsx2-gsrunner/check_effects.py <capture-directory>`. This checks
+effect behavior, not GPU cost, gameplay compatibility, or every game's depth
+encoding. Also check an actual game's HUD, camera motion, and menus on the
+target GPU. Missing or ambiguous depth should bypass occlusion. Keep generated
+dumps, logs, and captures outside the repository.
+
+## Windows memory-card sharing smoke check
+
+Use **disposable copies only**. Run the following once for a mounted, active
+raw `.ps2` file and once for a nonempty save file inside a mounted folder card
+(not the directory). Set `$path` to the actual copy each time. Use a game or
+operation known to hold that file open. Folder handles can close quickly;
+verify the handle in Resource Monitor or repeat during a load. The synthetic
+GS replay above does not access memory cards.
+
+```powershell
+$path = 'C:\Temp\CardTest\copy.ps2'
+$share = [IO.FileShare]::ReadWrite
+$reader = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+try {
+    if ($reader.ReadByte() -lt 0) { throw 'Choose a nonempty file.' }
+} finally { $reader.Dispose() }
+try {
+    # Open only: never create, truncate, or write anything.
+    $writer = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Write, $share)
+    $writer.Dispose()
+    throw 'Writer opened. Confirm PCSX2 still holds this file and retry.'
+} catch {
+    if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+    'PASS: shared read succeeded; Windows denied the second writer.'
+}
+```
+
+After shutdown, confirm the same write-open succeeds and immediately dispose
+the handle. This distinguishes the emulator lock from unrelated access errors.
+
+## Verified on this branch
+
+The original scene rendered through PCSX2 Qt on Mesa lavapipe with the
+Khronos Vulkan validation layer enabled. The screenshots distinguish both
+effects independently and together. The no-depth replay is pixel-identical
+to the baseline and the two Software renderer screenshots are identical to
+each other. The existing CTest suites passed. Qt 6.8 in the test environment
+occasionally faulted during icon setup, before Vulkan initialization; those
+attempts were not counted as rendering tests. Gameplay and performance on
+a physical GPU are not covered by the synthetic replay.
