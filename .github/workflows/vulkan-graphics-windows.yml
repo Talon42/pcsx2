@@ -1,0 +1,57 @@
+name: Vulkan graphics Windows test build
+
+on:
+  push:
+    branches: [vulkan-graphics-effects]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulkan-graphics-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/vulkan-graphics-effects'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v2
+      - name: Install the fork's Qt 6.4.0 dependency
+        shell: pwsh
+        run: |
+          Push-Location 3rdparty/qt
+          curl.exe --fail --location --retry 3 -o qt-6.4.0-x64.7z https://github.com/PCSX2/pcsx2-windows-dependencies/releases/download/2022-11-20/qt-6.4.0-x64.7z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x qt-6.4.0-x64.7z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item qt-6.4.0-x64.7z
+          Pop-Location
+      - name: Build Windows x64
+        shell: pwsh
+        run: |
+          msbuild PCSX2_qt.sln /m /v:m /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem bin -Recurse -File -Filter 'pcsx2-qt*.exe'
+          if (-not $exe) { throw 'No PCSX2 Qt executable produced' }
+          $exe | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCSX2-NCAA-NEXT-Vulkan-Graphics-Windows-x64
+          path: |
+            bin/**
+            !bin/**/*.pdb
+            !bin/**/*.lib
+            !bin/**/*.exp
+            !bin/**/*.ilk
+            !bin/**/*.iobj
+            !bin/**/*.ipdb
+            !bin/**/*.bsc
+          if-no-files-found: error

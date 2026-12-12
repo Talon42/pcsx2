@@ -22,6 +22,7 @@
 
 #include <cstdio>
 #include <d3d11.h>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
