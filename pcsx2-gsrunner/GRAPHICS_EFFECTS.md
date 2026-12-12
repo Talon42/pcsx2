@@ -13,6 +13,23 @@ It draws a pair of contrasting triangles at constant depth and a recessed
 channel with curved walls and uniform color. The right side is deliberately
 blank without ambient occlusion. The control replay masks depth writes.
 
+## Reading the preview
+
+Compare the same part of the scene with the effects off and on:
+
+- **SMAA:** Zoom in on the slanted triangle edges at the left. The staircase
+  steps should soften without blurring the flat interiors.
+- **Ambient occlusion:** Look at the recessed channel on the right. With the
+  effect off it is flat gray; with it on the surfaces darken near the recess.
+
+The preview is a controlled rendering check, not footage of NCAA NEXT.
+For gameplay testing on Windows, extract the Windows build from the
+[Vulkan branch Actions runs](https://github.com/Talon42/pcsx2/actions?query=branch%3Avulkan-graphics-effects)
+into a separate folder. Start with both effects off, then test each separately
+in the same scene under **Settings → Graphics → Post-Processing**. Try a
+field-level replay for edges and contact shading, then check HUD and menus
+for unintended changes. Use copies of your memory cards for testing.
+
 ## Automated Linux check
 
 Build the Qt frontend with Vulkan enabled and the resource directory beside
