@@ -30,6 +30,8 @@
 
 #ifdef ENABLE_ACHIEVEMENTS
 #include "Frontend/Achievements.h"
+#else
+#include "../Achievements.h"
 #endif
 
 static s32 s_current_save_slot = 1;

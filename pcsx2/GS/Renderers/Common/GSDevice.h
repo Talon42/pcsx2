@@ -701,6 +701,7 @@ public:
 		bool clip_control         : 1; ///< Can use 0..1 depth range instead of -1..1.
 		bool stencil_buffer       : 1; ///< Supports stencil buffer, and can use for DATE.
 		bool cas_sharpening       : 1; ///< Supports sufficient functionality for contrast adaptive sharpening.
+		bool screen_space_ambient_occlusion : 1; ///< Can shade a display source with its matched GS depth target.
 		FeatureSupport()
 		{
 			memset(this, 0, sizeof(*this));
@@ -828,6 +829,9 @@ public:
 	/// Updates a GPU CLUT texture from a source texture.
 	virtual void UpdateCLUTTexture(GSTexture* sTex, u32 offsetX, u32 offsetY, GSTexture* dTex, u32 dOffset, u32 dSize) {}
 
+	/// Returns a temporary presentation texture to recycle after Merge, or nullptr to keep the original.
+	virtual GSTexture* ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale) { return nullptr; }
+
 	virtual void RenderHW(GSHWDrawConfig& config) {}
 
 	__fi FeatureSupport Features() const { return m_features; }
@@ -837,6 +841,7 @@ public:
 	void Merge(GSTexture* sTex[3], GSVector4* sRect, GSVector4* dRect, const GSVector2i& fs, const GSRegPMODE& PMODE, const GSRegEXTBUF& EXTBUF, const GSVector4& c);
 	void Interlace(const GSVector2i& ds, int field, int mode, float yoffset);
 	void FXAA();
+	virtual bool SMAA() { return false; }
 	void ShadeBoost();
 	void Resize(int width, int height);
 

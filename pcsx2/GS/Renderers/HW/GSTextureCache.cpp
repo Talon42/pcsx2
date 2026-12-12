@@ -89,6 +89,7 @@ void GSTextureCache::RemoveAll()
 
 void GSTextureCache::AddDirtyRectTarget(Target* target, GSVector4i rect, u32 psm, u32 bw)
 {
+	target->m_ssao_ticket = 0;
 	bool skipdirty = false;
 	bool canskip = true;
 	std::vector<GSDirtyRect>::iterator it = target->m_dirty.end();
@@ -558,6 +559,8 @@ GSTextureCache::Target* GSTextureCache::LookupTarget(const GIFRegTEX0& TEX0, con
 
 				dst = t;
 
+				if (dst->m_TEX0.TBW != TEX0.TBW || dst->m_TEX0.PSM != TEX0.PSM)
+					dst->m_ssao_ticket = 0;
 				dst->m_32_bits_fmt |= (psm_s.bpp != 16);
 				dst->m_TEX0 = TEX0;
 
@@ -635,8 +638,11 @@ GSTextureCache::Target* GSTextureCache::LookupTarget(const GIFRegTEX0& TEX0, con
 			}
 		}
 
-		if (dst)
+		if (dst && dst->m_TEX0.TBW != TEX0.TBW)
+		{
+			dst->m_ssao_ticket = 0;
 			dst->m_TEX0.TBW = TEX0.TBW; // Fix Jurassic Park - Operation Genesis loading disk logo.
+		}
 	}
 
 	if (dst)
@@ -1023,6 +1029,7 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 						t->m_texture ? t->m_texture->GetID() : 0,
 						t->m_TEX0.TBP0);
 					g_gs_device->ClearRenderTarget(t->m_texture, 0);
+					t->m_ssao_ticket = 0;
 					t->m_dirty.clear();
 				}
 			}
@@ -1561,6 +1568,7 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
 	g_gs_device->CopyRect(src->m_texture, dst->m_texture,
 		GSVector4i(scaled_sx, scaled_sy, scaled_sx + scaled_w, scaled_sy + scaled_h),
 		scaled_dx, scaled_dy);
+	dst->m_ssao_ticket = 0;
 
 	// Invalidate any sources that overlap with the target (since they're now stale).
 	InvalidateVideoMem(g_gs_renderer->m_mem.GetOffset(DBP, DBW, DPSM), GSVector4i(dx, dy, dx + w, dy + h), false, false);
@@ -1689,6 +1697,7 @@ bool GSTextureCache::ShuffleMove(u32 BP, u32 BW, u32 PSM, int sx, int sy, int dx
 	config.cb_vs.texture_scale = GSVector2((1.0f / 16.0f) / config.cb_ps.WH.x, (1.0f / 16.0f) / config.cb_ps.WH.y);
 
 	g_gs_device->RenderHW(config);
+	tgt->m_ssao_ticket = 0;
 	return true;
 }
 

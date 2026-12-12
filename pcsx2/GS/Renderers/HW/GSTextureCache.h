@@ -200,6 +200,14 @@ public:
 		bool m_dirty_alpha;
 		bool m_is_frame;
 
+		// A matching ticket on color and depth proves they were last written together.
+		// No retained texture pointers: cache eviction and recycling cannot resurrect a pair.
+		u64 m_ssao_ticket = 0;
+		u64 m_ssao_field = 0;
+		GIFRegTEX0 m_ssao_depth = {};
+		GSVector4i m_ssao_valid = GSVector4i::zero();
+		bool m_ssao_mixed_depth = false;
+
 	public:
 		Target(const GIFRegTEX0& TEX0, const bool depth_supported, const int type);
 		~Target();

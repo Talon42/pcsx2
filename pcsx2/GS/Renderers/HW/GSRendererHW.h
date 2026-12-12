@@ -83,7 +83,8 @@ private:
 	template <bool linear>
 	void RoundSpriteOffset();
 
-	void DrawPrims(GSTexture* rt, GSTexture* ds, GSTextureCache::Source* tex);
+	bool DrawPrims(GSTexture* rt, GSTexture* ds, GSTextureCache::Source* tex);
+	void TrackSSAODraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds);
 
 	void ResetStates();
 	void SetupIA(const float& sx, const float& sy);
@@ -117,6 +118,10 @@ private:
 	GSVector2i m_lod; // Min & Max level of detail
 
 	GSHWDrawConfig m_conf;
+	u64 m_ssao_ticket = 0;
+	u64 m_ssao_enable_ticket = 0;
+	u64 m_ssao_field = 1;
+	bool m_ssao_drew_this_field = false;
 
 	// software sprite renderer state
 	std::vector<GSVertexSW> m_sw_vertex_buffer;
@@ -154,6 +159,7 @@ public:
 
 	GSTexture* GetOutput(int i, int& y_offset) override;
 	GSTexture* GetFeedbackOutput() override;
+	GSTexture* GetOutputDepth(int i, const GSTexture* color, GSVector4i& valid, float& depth_scale) override;
 	void ExpandTarget(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r) override;
 	void InvalidateVideoMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r, bool eewrite = false) override;
 	void InvalidateLocalMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r, bool clut = false) override;

@@ -3258,6 +3258,12 @@ void FullscreenUI::DrawGraphicsSettingsPage()
 		const bool cas_active = (GetEffectiveIntSetting(bsi, "EmuCore/GS", "CASMode", 0) != static_cast<int>(GSCASMode::Disabled));
 
 		DrawToggleSetting(bsi, "FXAA", "Enables FXAA post-processing shader.", "EmuCore/GS", "fxaa", false);
+		const bool vulkan_selected = renderer == GSRendererType::VK;
+		DrawToggleSetting(bsi, "SMAA", "Vulkan-only morphological anti-aliasing. When enabled, SMAA takes precedence over FXAA.",
+			"EmuCore/GS", "smaa", false, vulkan_selected, false);
+		DrawToggleSetting(bsi, "Ambient Occlusion (Experimental)",
+			"Vulkan-only screen-space ambient occlusion. Results depend on the game's depth buffer and may be unavailable for some games.",
+			"EmuCore/GS", "ssao", false, vulkan_selected, false);
 		DrawIntListSetting(bsi, "Contrast Adaptive Sharpening", "Enables FidelityFX Contrast Adaptive Sharpening.", "EmuCore/GS", "CASMode",
 			static_cast<int>(GSCASMode::Disabled), s_cas_options, std::size(s_cas_options));
 		DrawIntSpinBoxSetting(bsi, "CAS Sharpness", "Determines the intensity the sharpening effect in CAS post-processing.", "EmuCore/GS",
@@ -6936,22 +6942,12 @@ void FullscreenUI::DrawAchievementsLoginWindow()
 
 #else
 
-bool FullscreenUI::OpenAchievementsWindow()
+void FullscreenUI::OpenAchievementsWindow()
 {
-	return false;
 }
 
-bool FullscreenUI::OpenLeaderboardsWindow()
+void FullscreenUI::OpenLeaderboardsWindow()
 {
-	return false;
-}
-
-void FullscreenUI::DrawAchievementsSettingsPage()
-{
-	BeginMenuButtons();
-	ActiveButton(ICON_FA_BAN "  This build was not compiled with RetroAchievements support.", false, false,
-		ImGuiFullscreen::LAYOUT_MENU_BUTTON_HEIGHT_NO_SUMMARY);
-	EndMenuButtons();
 }
 
 void FullscreenUI::DrawAchievementsLoginWindow()

@@ -671,6 +671,8 @@ struct Pcsx2Config
 					UserHacks_WildHack : 1,
 					UserHacks_TextureInsideRt : 1,
 					FXAA : 1,
+					SMAA : 1,
+					SSAO : 1,
 					ShadeBoost : 1,
 					DumpGSData : 1,
 					SaveRT : 1,

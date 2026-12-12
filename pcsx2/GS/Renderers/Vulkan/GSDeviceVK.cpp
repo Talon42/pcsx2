@@ -118,6 +118,7 @@ bool GSDeviceVK::Create()
 	}
 
 	CompileCASPipelines();
+	m_features.screen_space_ambient_occlusion = true;
 
 	InitializeState();
 	return true;
@@ -854,6 +855,47 @@ void GSDeviceVK::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float para
 	EndRenderPass();
 
 	static_cast<GSTextureVK*>(dTex)->TransitionToLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+GSTexture* GSDeviceVK::ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale)
+{
+	if (m_ssao_pipeline == VK_NULL_HANDLE)
+	{
+		const auto source = Host::ReadResourceFileToString("shaders/vulkan/ssao.glsl");
+		if (source)
+			m_ssao_pipeline = CompileFullscreenPostProcessPipeline(*source);
+		if (m_ssao_pipeline == VK_NULL_HANDLE)
+		{
+			Console.Warning("Vulkan: ambient occlusion is unavailable; continuing without it.");
+			m_features.screen_space_ambient_occlusion = false;
+			return nullptr;
+		}
+		Vulkan::Util::SetObjectName(g_vulkan_context->GetDevice(), m_ssao_pipeline, "SSAO pipeline");
+	}
+
+	GSTexture* target = nullptr;
+	try
+	{
+		target = CreateRenderTarget(color->GetWidth(), color->GetHeight(), GSTexture::Format::Color, false);
+	}
+	catch (const std::bad_alloc&)
+	{
+		return nullptr;
+	}
+
+	struct
+	{
+		GSVector4i valid;
+		GSVector4 params;
+	} constants{valid, GSVector4(color->GetScale().x, color->GetScale().y, depth_scale, 0.0f)};
+	if (!DrawFullscreenPostProcess(m_ssao_pipeline, target, {color, depth, nullptr},
+			{m_point_sampler, m_point_sampler, VK_NULL_HANDLE}, &constants, sizeof(constants)))
+	{
+		Recycle(target);
+		return nullptr;
+	}
+	target->SetScale(color->GetScale());
+	return target;
 }
 
 void GSDeviceVK::DoFXAA(GSTexture* sTex, GSTexture* dTex)
@@ -1700,6 +1742,261 @@ bool GSDeviceVK::CompilePostProcessingPipelines()
 	return true;
 }
 
+bool GSDeviceVK::EnsureFullscreenPostProcessLayout()
+{
+	if (m_fullscreen_post_process_layout)
+		return true;
+
+	const VkDevice device = g_vulkan_context->GetDevice();
+	Vulkan::DescriptorSetLayoutBuilder dslb;
+	for (u32 binding = 0; binding < 3; binding++)
+		dslb.AddBinding(binding, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT);
+	m_fullscreen_post_process_ds_layout = dslb.Create(device);
+	if (!m_fullscreen_post_process_ds_layout)
+		return false;
+
+	Vulkan::PipelineLayoutBuilder plb;
+	plb.AddDescriptorSet(m_fullscreen_post_process_ds_layout);
+	plb.AddPushConstants(VK_SHADER_STAGE_FRAGMENT_BIT, 0, CONVERT_PUSH_CONSTANTS_SIZE);
+	m_fullscreen_post_process_layout = plb.Create(device);
+	if (!m_fullscreen_post_process_layout)
+		Vulkan::Util::SafeDestroyDescriptorSetLayout(m_fullscreen_post_process_ds_layout);
+	return m_fullscreen_post_process_layout != VK_NULL_HANDLE;
+}
+
+VkPipeline GSDeviceVK::CompileFullscreenPostProcessPipeline(const std::string& fragment_source)
+{
+	if (!EnsureFullscreenPostProcessLayout())
+		return VK_NULL_HANDLE;
+
+	static constexpr const char* vertex_source = R"(
+layout(location = 0) out vec2 v_texcoord;
+void main()
+{
+	v_texcoord = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+	gl_Position = vec4(v_texcoord * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+	VkShaderModule vs = GetUtilityVertexShader(vertex_source);
+	VkShaderModule fs = GetUtilityFragmentShader(fragment_source);
+	ScopedGuard shader_guard([&vs, &fs]() {
+		Vulkan::Util::SafeDestroyShaderModule(vs);
+		Vulkan::Util::SafeDestroyShaderModule(fs);
+	});
+	if (!vs || !fs)
+		return VK_NULL_HANDLE;
+
+	Vulkan::GraphicsPipelineBuilder gpb;
+	gpb.SetVertexShader(vs);
+	gpb.SetFragmentShader(fs);
+	gpb.SetPipelineLayout(m_fullscreen_post_process_layout);
+	gpb.SetRenderPass(m_utility_color_render_pass_discard, 0);
+	gpb.SetPrimitiveTopology(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+	gpb.SetDynamicViewportAndScissorState();
+	gpb.SetNoCullRasterizationState();
+	gpb.SetNoDepthTestState();
+	gpb.SetNoBlendingState();
+	return gpb.Create(g_vulkan_context->GetDevice(), g_vulkan_shader_cache->GetPipelineCache(true), false);
+}
+
+bool GSDeviceVK::DrawFullscreenPostProcess(VkPipeline pipeline, GSTexture* destination,
+	const std::array<GSTexture*, 3>& sources, const std::array<VkSampler, 3>& samplers,
+	const void* constants, u32 constants_size, bool clear)
+{
+	pxAssert(destination && destination->GetFormat() == GSTexture::Format::Color);
+	pxAssert(constants_size <= CONVERT_PUSH_CONSTANTS_SIZE && (constants_size % sizeof(u32)) == 0);
+	for (GSTexture* source : sources)
+	{
+		if (source == destination)
+			return false;
+	}
+
+	EndRenderPass();
+	const VkDescriptorSet set = g_vulkan_context->AllocateDescriptorSet(m_fullscreen_post_process_ds_layout);
+	if (!set)
+		return false;
+
+	Vulkan::DescriptorSetUpdateBuilder update;
+	for (u32 i = 0; i < sources.size(); i++)
+	{
+		VkImageView view = m_null_texture.GetView();
+		if (GSTextureVK* source = static_cast<GSTextureVK*>(sources[i]))
+		{
+			source->CommitClear();
+			source->TransitionToLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+			source->SetUsedThisCommandBuffer();
+			view = source->GetView();
+		}
+		update.AddCombinedImageSamplerDescriptorWrite(set, i, view, samplers[i] ? samplers[i] : m_point_sampler);
+	}
+	update.Update(g_vulkan_context->GetDevice());
+
+	const GSVector4i rect(0, 0, destination->GetWidth(), destination->GetHeight());
+	OMSetRenderTargets(destination, nullptr, rect, false);
+	if (!m_current_framebuffer)
+		return false;
+	if (clear)
+		BeginClearRenderPass(m_utility_color_render_pass_clear, rect, GSVector4::zero());
+	else
+		BeginRenderPass(m_utility_color_render_pass_discard, rect);
+
+	const VkCommandBuffer command = g_vulkan_context->GetCurrentCommandBuffer();
+	const VkRect2D scissor{{0, 0}, {static_cast<u32>(rect.width()), static_cast<u32>(rect.height())}};
+	vkCmdSetViewport(command, 0, 1, &m_viewport);
+	vkCmdSetScissor(command, 0, 1, &scissor);
+	vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fullscreen_post_process_layout, 0, 1,
+		&set, 0, nullptr);
+	if (constants_size)
+		vkCmdPushConstants(command, m_fullscreen_post_process_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, constants_size, constants);
+	g_perfmon.Put(GSPerfMon::DrawCalls, 1);
+	vkCmdDraw(command, 3, 1, 0, 0);
+	EndRenderPass();
+
+	GSTextureVK* dest = static_cast<GSTextureVK*>(destination);
+	dest->SetState(GSTexture::State::Dirty);
+	dest->SetUsedThisCommandBuffer();
+	dest->TransitionToLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	InvalidateCachedState();
+	return true;
+}
+
+std::unique_ptr<GSTexture> GSDeviceVK::LoadSMAALookup(const char* path, int width, int height, int channels)
+{
+	const std::optional<std::vector<u8>> bytes = Host::ReadResourceFile(path);
+	const size_t texels = static_cast<size_t>(width) * height;
+	if (!bytes || bytes->size() != texels * channels)
+		return {};
+
+	// Reuse the existing RGBA8 format; the reference samples only R or RG.
+	std::vector<u8> rgba(texels * 4);
+	for (size_t i = 0; i < texels; i++)
+	{
+		rgba[i * 4] = (*bytes)[i * channels];
+		if (channels == 2)
+			rgba[i * 4 + 1] = (*bytes)[i * channels + 1];
+	}
+	std::unique_ptr<GSTexture> texture(CreateSurface(GSTexture::Type::Texture, width, height, 1, GSTexture::Format::Color));
+	if (!texture || !texture->Update(GSVector4i(0, 0, width, height), rgba.data(), width * 4))
+		return {};
+	return texture;
+}
+
+bool GSDeviceVK::CreateSMAAResources()
+{
+	const std::optional<std::string> reference = Host::ReadResourceFileToString("shaders/vulkan/smaa/reference.glsl");
+	const std::optional<std::string> passes = Host::ReadResourceFileToString("shaders/vulkan/smaa/passes.glsl");
+	if (!reference || !passes)
+		return false;
+
+	EndRenderPass();
+	auto area = LoadSMAALookup("shaders/vulkan/smaa/area.lut", 160, 560, 2);
+	auto search = LoadSMAALookup("shaders/vulkan/smaa/search.lut", 64, 16, 1);
+	if (!area || !search)
+		return false;
+
+	const std::string declarations = R"(
+layout(push_constant) uniform SMAAMetrics { vec4 target; } smaa_metrics;
+#define SMAA_RT_METRICS smaa_metrics.target
+#define SMAA_GLSL_4 1
+#define SMAA_PRESET_HIGH 1
+)";
+	decltype(m_smaa_pipelines) pipelines{};
+	ScopedGuard pipeline_guard([&pipelines]() {
+		for (VkPipeline& pipeline : pipelines)
+			Vulkan::Util::SafeDestroyPipeline(pipeline);
+	});
+	for (u32 pass = 0; pass < pipelines.size(); pass++)
+	{
+		pipelines[pass] = CompileFullscreenPostProcessPipeline(
+			"#define SMAA_PASS " + std::to_string(pass) + "\n" + declarations + *reference + *passes);
+		if (!pipelines[pass])
+			return false;
+		Vulkan::Util::SetObjectName(g_vulkan_context->GetDevice(), pipelines[pass], "SMAA 1x pass %u", pass);
+	}
+
+	m_smaa_pipelines = pipelines;
+	pipeline_guard.Cancel();
+	m_smaa_area = std::move(area);
+	m_smaa_search = std::move(search);
+	return true;
+}
+
+bool GSDeviceVK::ResizeSMAATargets(const GSVector2i& size)
+{
+	if (m_smaa_targets[0] && m_smaa_targets[0]->GetSize() == size)
+		return true;
+	if (m_smaa_failed_size == size)
+		return false;
+
+	// Allocate only when the GS output size changes, and release the old set
+	// instead of holding six full-frame textures through a resize.
+	for (auto& target : m_smaa_targets)
+		target.reset();
+
+	m_smaa_failed_size = size;
+	decltype(m_smaa_targets) targets;
+	for (auto& target : targets)
+	{
+		target.reset(CreateSurface(GSTexture::Type::RenderTarget, size.x, size.y, 1, GSTexture::Format::Color));
+		if (!target)
+			return false;
+	}
+	m_smaa_targets = std::move(targets);
+	m_smaa_failed_size = GSVector2i(0, 0);
+	return true;
+}
+
+bool GSDeviceVK::SMAA() try
+{
+	if (!m_current || m_current == m_smaa_targets[2].get())
+		return false;
+
+	if (!m_smaa_init_attempted)
+	{
+		m_smaa_init_attempted = true;
+		if (!CreateSMAAResources())
+		{
+			Console.Warning("Vulkan: SMAA is unavailable; continuing without SMAA.");
+			Host::AddKeyedOSDMessage("VulkanSMAAUnavailable", "Vulkan SMAA could not be initialized.");
+		}
+	}
+	if (!m_smaa_pipelines.back())
+		return false;
+
+	const GSVector2i size = m_current->GetSize();
+	if (!ResizeSMAATargets(size))
+		return false;
+
+	const float metrics[] = {1.0f / size.x, 1.0f / size.y, static_cast<float>(size.x), static_cast<float>(size.y)};
+	const std::array<VkSampler, 3> samplers{m_linear_sampler, m_linear_sampler, m_linear_sampler};
+	GSTexture* const edges = m_smaa_targets[0].get();
+	GSTexture* const weights = m_smaa_targets[1].get();
+	GSTexture* const blended = m_smaa_targets[2].get();
+	// Edge detection discards flat pixels. Clear its destination to prevent stale edges across frames.
+	if (!DrawFullscreenPostProcess(m_smaa_pipelines[0], edges, {m_current, nullptr, nullptr}, samplers, metrics, sizeof(metrics), true) ||
+		!DrawFullscreenPostProcess(m_smaa_pipelines[1], weights, {edges, m_smaa_area.get(), m_smaa_search.get()},
+			samplers, metrics, sizeof(metrics)) ||
+		!DrawFullscreenPostProcess(m_smaa_pipelines[2], blended, {m_current, weights, nullptr}, samplers, metrics, sizeof(metrics)))
+	{
+		return false;
+	}
+
+	m_current = blended;
+	return true;
+}
+catch (const std::bad_alloc&)
+{
+	// Optional post-processing must not stop the game on allocation failure.
+	// Leave the original image current so FXAA can still be used if enabled.
+	if (m_current)
+		m_smaa_failed_size = m_current->GetSize();
+	for (auto& target : m_smaa_targets)
+		target.reset();
+	Console.Warning("Vulkan: Not enough memory for SMAA.");
+	return false;
+}
+
 bool GSDeviceVK::CompileCASPipelines()
 {
 	VkDevice dev = g_vulkan_context->GetDevice();
@@ -1853,10 +2150,20 @@ void GSDeviceVK::DestroyResources()
 	Vulkan::Util::SafeDestroyPipeline(m_fxaa_pipeline);
 	Vulkan::Util::SafeDestroyPipeline(m_shadeboost_pipeline);
 
+	for (auto& target : m_smaa_targets)
+		target.reset();
+	m_smaa_search.reset();
+	m_smaa_area.reset();
+	for (VkPipeline& pipeline : m_smaa_pipelines)
+		Vulkan::Util::SafeDestroyPipeline(pipeline);
+	Vulkan::Util::SafeDestroyPipelineLayout(m_fullscreen_post_process_layout);
+	Vulkan::Util::SafeDestroyDescriptorSetLayout(m_fullscreen_post_process_ds_layout);
+
 	for (VkPipeline& it : m_cas_pipelines)
 		Vulkan::Util::SafeDestroyPipeline(it);
 	Vulkan::Util::SafeDestroyPipelineLayout(m_cas_pipeline_layout);
 	Vulkan::Util::SafeDestroyDescriptorSetLayout(m_cas_ds_layout);
+	Vulkan::Util::SafeDestroyPipeline(m_ssao_pipeline);
 
 	for (auto& it : m_samplers)
 		Vulkan::Util::SafeDestroySampler(it.second);

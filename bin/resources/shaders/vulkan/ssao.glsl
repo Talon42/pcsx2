@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+layout(set = 0, binding = 0) uniform sampler2D s_color;
+layout(set = 0, binding = 1) uniform sampler2D s_depth;
+layout(location = 0) out vec4 o_color;
+
+layout(push_constant) uniform Constants
+{
+	ivec4 valid_rect;
+	vec4 params; // upscale X, upscale Y, GS depth scale, reserved
+};
+
+const ivec2 directions[] = ivec2[](
+	ivec2(1, 0), ivec2(1, 1), ivec2(0, 1), ivec2(-1, 1),
+	ivec2(-1, 0), ivec2(-1, -1), ivec2(0, -1), ivec2(1, -1));
+
+bool IsValid(ivec2 pixel, ivec2 lo, ivec2 hi)
+{
+	return all(greaterThanEqual(pixel, lo)) && all(lessThan(pixel, hi));
+}
+
+float ReadDepth(ivec2 pixel)
+{
+	return texelFetch(s_depth, pixel, 0).r * params.z;
+}
+
+float LocalSlope(float center, float negative, float positive, float bias)
+{
+	float a = negative > 0.0 ? center - negative : 1.0;
+	float b = positive > 0.0 ? positive - center : 1.0;
+	float slope = abs(a) < abs(b) ? a : b;
+	// A large change on both sides is an edge, not a reliable surface direction.
+	return abs(slope) <= 12.0 * bias ? slope : 0.0;
+}
+
+void main()
+{
+	ivec2 pixel = ivec2(gl_FragCoord.xy);
+	o_color = texelFetch(s_color, pixel, 0);
+	ivec2 lo = max(valid_rect.xy, ivec2(0));
+	ivec2 hi = min(valid_rect.zw, textureSize(s_depth, 0));
+	if (!IsValid(pixel, lo, hi))
+		return;
+
+	// GS depth is reversed (larger Z is closer) and has no known projection.
+	// Restrict the effect to nearby depth values and ignore zero (the usual far clear).
+	float z = ReadDepth(pixel);
+	if (z <= 0.0)
+		return;
+
+	ivec2 step_size = max(ivec2(round(params.xy)), ivec2(1));
+	ivec2 dx = ivec2(step_size.x, 0);
+	ivec2 dy = ivec2(0, step_size.y);
+	float bias = max(z * 0.0015, 2.0 * params.z * exp2(-32.0));
+	// Compensate for the local plane so an uninterrupted sloped surface does not self-shadow.
+	vec2 slope = vec2(
+		LocalSlope(z, ReadDepth(clamp(pixel - dx, lo, hi - 1)), ReadDepth(clamp(pixel + dx, lo, hi - 1)), bias),
+		LocalSlope(z, ReadDepth(clamp(pixel - dy, lo, hi - 1)), ReadDepth(clamp(pixel + dy, lo, hi - 1)), bias));
+
+	float occlusion = 0.0;
+	for (int ring = 0; ring < 2; ring++)
+	{
+		int radius = ring == 0 ? 2 : 5;
+		float weight = ring == 0 ? 0.65 / 8.0 : 0.35 / 8.0;
+		for (int i = 0; i < 8; i++)
+		{
+			ivec2 offset = directions[i] * radius;
+			ivec2 sample_pixel = pixel + offset * step_size;
+			if (!IsValid(sample_pixel, lo, hi))
+				continue;
+			float sample_z = ReadDepth(sample_pixel);
+			if (sample_z <= 0.0)
+				continue;
+			float delta = sample_z - z;
+			float deviation = delta - dot(slope, vec2(offset));
+			float nearby = 1.0 - smoothstep(12.0 * bias, 100.0 * bias, abs(delta));
+			occlusion += weight * smoothstep(bias, 8.0 * bias, deviation) * nearby;
+		}
+	}
+	o_color.rgb *= 1.0 - 0.48 * occlusion;
+}

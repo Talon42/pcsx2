@@ -389,7 +389,39 @@ bool GSRenderer::Merge(int field)
 
 	GSVector4 c = GSVector4((int)m_regs->BGCOLOR.R, (int)m_regs->BGCOLOR.G, (int)m_regs->BGCOLOR.B, (int)m_regs->PMODE.ALP) / 255;
 
+	// Do not modify GS framebuffer contents, or shade a composite assembled from unrelated display layers.
+	GSTexture* occluded = nullptr;
+	if (GSConfig.SSAO && g_gs_device->Features().screen_space_ambient_occlusion && !feedback_merge &&
+		(!tex[0] || !tex[1] || tex[0] == tex[1]))
+	{
+		const int i = tex[0] ? 0 : 1;
+		GSTexture* const source = tex[i];
+		GSVector4i valid = GSVector4i::zero();
+		float depth_scale = 1.0f;
+		if (GSTexture* depth = GetOutputDepth(i, source, valid, depth_scale))
+		{
+			const GSVector4 scale = GSVector4(source->GetSize()).xyxy();
+			GSVector4i read_rect(src_gs_read[i] * scale);
+			if (tex[0] && tex[1])
+				read_rect = read_rect.runion(GSVector4i(src_gs_read[1] * scale));
+			valid = valid.rintersect(read_rect);
+			if (valid.width() >= 3 && valid.height() >= 3)
+			{
+				occluded = g_gs_device->ApplySSAO(source, depth, valid, depth_scale);
+				if (occluded)
+				{
+					for (int k = 0; k < 2; k++)
+					{
+						if (tex[k] == source)
+							tex[k] = occluded;
+					}
+				}
+			}
+		}
+	}
+
 	g_gs_device->Merge(tex, src_gs_read, dst, fs, m_regs->PMODE, m_regs->EXTBUF, c);
+	g_gs_device->Recycle(occluded);
 
 	if (isReallyInterlaced() && GSConfig.InterlaceMode != GSInterlaceMode::Off)
 		g_gs_device->Interlace(ds, field ^ field2, mode, offset);
@@ -397,7 +429,8 @@ bool GSRenderer::Merge(int field)
 	if (GSConfig.ShadeBoost)
 		g_gs_device->ShadeBoost();
 
-	if (GSConfig.FXAA)
+	const bool smaa_applied = GSConfig.SMAA && GSConfig.Renderer != GSRendererType::SW && g_gs_device->SMAA();
+	if (!smaa_applied && GSConfig.FXAA)
 		g_gs_device->FXAA();
 
 	// Sharpens biinear at lower resolutions, almost nearest but with more uniform pixels.

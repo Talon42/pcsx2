@@ -122,6 +122,14 @@ private:
 	VkRenderPass m_date_image_setup_render_passes[2][2] = {}; // [depth][clear]
 	VkPipeline m_date_image_setup_pipelines[2][2] = {}; // [depth][datm]
 	VkPipeline m_fxaa_pipeline = {};
+	VkDescriptorSetLayout m_fullscreen_post_process_ds_layout = VK_NULL_HANDLE;
+	VkPipelineLayout m_fullscreen_post_process_layout = VK_NULL_HANDLE;
+	std::array<VkPipeline, 3> m_smaa_pipelines = {};
+	std::unique_ptr<GSTexture> m_smaa_area;
+	std::unique_ptr<GSTexture> m_smaa_search;
+	std::array<std::unique_ptr<GSTexture>, 3> m_smaa_targets;
+	GSVector2i m_smaa_failed_size{0, 0};
+	bool m_smaa_init_attempted = false;
 	VkPipeline m_shadeboost_pipeline = {};
 
 	std::unordered_map<u32, VkShaderModule> m_tfx_vertex_shaders;
@@ -141,6 +149,7 @@ private:
 	VkRenderPass m_tfx_render_pass[2][2][2][3][2][3][3] = {}; // [rt][ds][hdr][date][fbl][rt_op][ds_op]
 
 	VkDescriptorSetLayout m_cas_ds_layout = VK_NULL_HANDLE;
+	VkPipeline m_ssao_pipeline = VK_NULL_HANDLE;
 	VkPipelineLayout m_cas_pipeline_layout = VK_NULL_HANDLE;
 	std::array<VkPipeline, NUM_CAS_PIPELINES> m_cas_pipelines = {};
 
@@ -158,6 +167,16 @@ private:
 	void DoInterlace(GSTexture* sTex, GSTexture* dTex, int shader, bool linear, float yoffset = 0, int bufIdx = 0) final;
 	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) final;
 	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
+	bool SMAA() final;
+	bool CreateSMAAResources();
+	bool ResizeSMAATargets(const GSVector2i& size);
+	std::unique_ptr<GSTexture> LoadSMAALookup(const char* path, int width, int height, int channels);
+
+	bool EnsureFullscreenPostProcessLayout();
+	VkPipeline CompileFullscreenPostProcessPipeline(const std::string& fragment_source);
+	bool DrawFullscreenPostProcess(VkPipeline pipeline, GSTexture* destination,
+		const std::array<GSTexture*, 3>& sources, const std::array<VkSampler, 3>& samplers,
+		const void* constants, u32 constants_size, bool clear = false);
 
 	bool DoCAS(GSTexture* sTex, GSTexture* dTex, bool sharpen_only, const std::array<u32, NUM_CAS_CONSTANTS>& constants) final;
 
@@ -204,6 +223,7 @@ public:
 
 	bool Create() override;
 	void Destroy() override;
+	GSTexture* ApplySSAO(GSTexture* color, GSTexture* depth, const GSVector4i& valid, float depth_scale) override;
 
 	void ResetAPIState() override;
 	void RestoreAPIState() override;

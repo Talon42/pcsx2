@@ -169,7 +169,7 @@ GSRendererType GSUtil::GetPreferredRenderer()
 #if defined(ENABLE_OPENGL)
 	return GSRendererType::OGL;
 #elif defined(ENABLE_VULKAN)
-	return GSRendererType::Vulkan;
+	return GSRendererType::VK;
 #else
 	return GSRendererType::SW;
 #endif
