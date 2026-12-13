@@ -93,6 +93,10 @@ static u8* recRAMCopy = NULL;
 static u8* recLutReserve_RAM = NULL;
 static const size_t recLutSize = (Ps2MemSize::MainRam + Ps2MemSize::Rom + Ps2MemSize::Rom1 + Ps2MemSize::Rom2) * wordsize / 4;
 
+static BASEBLOCK* s_extended_rec_blocks = nullptr;
+static u8* s_extended_rec_copy = nullptr;
+static constexpr int ExtendedRecLutSize = Ps2MemSize::ExtraRam * sizeof(BASEBLOCK) / 4;
+
 static BASEBLOCK* recRAM = NULL; // and the ptr to the blocks here
 static BASEBLOCK* recROM = NULL; // and here
 static BASEBLOCK* recROM1 = NULL; // also here
@@ -528,6 +532,54 @@ static __ri void ClearRecLUT(BASEBLOCK* base, int memsize)
 		base[i].SetFnptr((uptr)JITCompile);
 }
 
+// This is called on the EE thread, before entering game code. Only add page
+// mappings backed by the NEXT fork's existing extended RAM aliases.
+static void recMapNCAANextExtendedRAM(bool enable)
+{
+	for (u32 i = Ps2MemSize::MainRam / _64kb; i < Ps2MemSize::TotalRam / _64kb; i++)
+	{
+		const u32 index = i - Ps2MemSize::MainRam / _64kb;
+		for (const u32 alias : {0x0000u, 0x2000u, 0x3000u, 0x8000u, 0xa000u})
+		{
+			const u32 page = alias + i;
+			if (enable)
+			{
+				const uptr block = reinterpret_cast<uptr>(&s_extended_rec_blocks[index * (_64kb / 4)]);
+				recLUT[page] = block - (static_cast<uptr>(page) << 16) * (sizeof(BASEBLOCK) / 4);
+				hwLUT[page] = 0u - (alias << 16);
+			}
+			else
+			{
+				// Keep the stock bias for an unmapped 64 KiB page.
+				recLUT[page] = 0 - (static_cast<uptr>(page) << 16) * (sizeof(BASEBLOCK) / 4);
+				hwLUT[page] = 0;
+			}
+		}
+	}
+}
+
+void recSetNCAANextExtendedRAM(bool enable)
+{
+	if (enable == (s_extended_rec_blocks != nullptr))
+		return;
+
+	if (enable)
+	{
+		s_extended_rec_blocks = static_cast<BASEBLOCK*>(_aligned_malloc(ExtendedRecLutSize, 4096));
+		s_extended_rec_copy = static_cast<u8*>(_aligned_malloc(Ps2MemSize::ExtraRam, 4096));
+		pxAssertRel(s_extended_rec_blocks && s_extended_rec_copy, "Failed to allocate NEXT extended EE code cache");
+		ClearRecLUT(s_extended_rec_blocks, ExtendedRecLutSize);
+		memset(s_extended_rec_copy, 0, Ps2MemSize::ExtraRam);
+		recMapNCAANextExtendedRAM(true);
+	}
+	else
+	{
+		recMapNCAANextExtendedRAM(false);
+		safe_aligned_free(s_extended_rec_blocks);
+		safe_aligned_free(s_extended_rec_copy);
+	}
+}
+
 static void recReserve()
 {
 	if (recMem)
@@ -607,10 +659,13 @@ static void recAlloc()
 	// No errors.. Proceed with initialization:
 
 	_DynGen_Dispatchers();
+
+	if (s_extended_rec_blocks)
+		recMapNCAANextExtendedRAM(true);
 }
 
-alignas(16) static u16 manual_page[Ps2MemSize::MainRam >> 12];
-alignas(16) static u8 manual_counter[Ps2MemSize::MainRam >> 12];
+alignas(16) static u16 manual_page[Ps2MemSize::TotalRam >> 12];
+alignas(16) static u8 manual_counter[Ps2MemSize::TotalRam >> 12];
 
 ////////////////////////////////////////////////////
 static void recResetRaw()
@@ -630,6 +685,11 @@ static void recResetRaw()
 	recMem->Reset();
 	ClearRecLUT((BASEBLOCK*)recLutReserve_RAM, recLutSize);
 	memset(recRAMCopy, 0, Ps2MemSize::MainRam);
+	if (s_extended_rec_blocks)
+	{
+		ClearRecLUT(s_extended_rec_blocks, ExtendedRecLutSize);
+		memset(s_extended_rec_copy, 0, Ps2MemSize::ExtraRam);
+	}
 
 	maxrecmem = 0;
 
@@ -651,6 +711,7 @@ static void recResetRaw()
 
 static void recShutdown()
 {
+	recSetNCAANextExtendedRAM(false);
 	safe_delete(recMem);
 	safe_aligned_free(recRAMCopy);
 	safe_aligned_free(recLutReserve_RAM);
@@ -774,9 +835,12 @@ void R5900::Dynarec::OpcodeImpl::recBREAK()
 // Size is in dwords (4 bytes)
 void recClear(u32 addr, u32 size)
 {
-	if ((addr) >= maxrecmem || !(recLUT[(addr) >> 16] + (addr & ~0xFFFFUL)))
+	const u32 physical = HWADDR(addr);
+	const bool extended = s_extended_rec_blocks && physical >= Ps2MemSize::MainRam && physical < Ps2MemSize::TotalRam;
+	if (extended ? (!PC_GETBLOCK(addr & ~0xffffu) || physical >= maxrecmem) :
+				   (addr >= maxrecmem || !(recLUT[addr >> 16] + (addr & ~0xFFFFUL))))
 		return;
-	addr = HWADDR(addr);
+	addr = physical;
 
 	int blockidx = recBlocks.LastIndex(addr + size * 4 - 4);
 
@@ -2592,22 +2656,35 @@ StartRecomp:
 	pxAssert((pc - startpc) >> 2 <= 0xffff);
 	s_pCurBlockEx->size = (pc - startpc) >> 2;
 
-	if (HWADDR(pc) <= Ps2MemSize::MainRam)
+	const u32 physical_start = HWADDR(startpc);
+	const u32 ram_limit = s_extended_rec_blocks ? Ps2MemSize::TotalRam : Ps2MemSize::MainRam;
+	const u32 block_bytes = pc - startpc;
+	// Use the block's start plus length: an exclusive end can land on a
+	// page with a different hwLUT alias (notably at the last RAM page).
+	const bool extended = physical_start >= Ps2MemSize::MainRam && physical_start < ram_limit &&
+		block_bytes <= ram_limit - physical_start;
+	if (extended || HWADDR(pc) <= Ps2MemSize::MainRam)
 	{
+		const u32 shadow_base = extended ? Ps2MemSize::MainRam : 0;
+		u8* const shadow = extended ? s_extended_rec_copy : recRAMCopy;
+		const u32 physical_end = extended ? physical_start + block_bytes : HWADDR(pc);
+		const auto shadow_offset = [extended, shadow_base](u32 address) {
+			return extended ? address - shadow_base : address / 4;
+		};
 		BASEBLOCKEX* oldBlock;
 		int i;
 
-		i = recBlocks.LastIndex(HWADDR(pc) - 4);
+		i = recBlocks.LastIndex(physical_end - 4);
 		while ((oldBlock = recBlocks[i--]))
 		{
 			if (oldBlock == s_pCurBlockEx)
 				continue;
-			if (oldBlock->startpc >= HWADDR(pc))
+			if (oldBlock->startpc >= physical_end)
 				continue;
 			if ((oldBlock->startpc + oldBlock->size * 4) <= HWADDR(startpc))
 				break;
 
-			if (memcmp(&recRAMCopy[oldBlock->startpc / 4], PSM(oldBlock->startpc),
+			if (oldBlock->startpc >= shadow_base && memcmp(&shadow[shadow_offset(oldBlock->startpc)], PSM(oldBlock->startpc),
 					oldBlock->size * 4))
 			{
 				recClear(startpc, (pc - startpc) / 4);
@@ -2617,7 +2694,7 @@ StartRecomp:
 			}
 		}
 
-		memcpy(&recRAMCopy[HWADDR(startpc) / 4], PSM(startpc), pc - startpc);
+		memcpy(&shadow[shadow_offset(physical_start)], PSM(startpc), block_bytes);
 	}
 
 	s_pCurBlock->SetFnptr((uptr)recPtr);
@@ -2628,7 +2705,9 @@ StartRecomp:
 			s_pCurBlock[i].SetFnptr((uptr)JITCompileInBlock);
 	}
 
-	if (!(pc & 0x10000000))
+	if (extended)
+		maxrecmem = std::max(physical_start + block_bytes, maxrecmem);
+	else if (!(pc & 0x10000000))
 		maxrecmem = std::max((pc & ~0xa0000000), maxrecmem);
 
 	if (g_branch == 2)

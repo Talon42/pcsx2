@@ -87,6 +87,9 @@ static void PostLoadPrep()
 		}
 	}
 
+	// A cold load can resume directly in high memory without running EELOAD.
+	ConfigureNCAANextExecutableRAM((g_GameLoading || g_GameStarted) && DiscSerial == "SLUS-21214");
+
 	if (EmuConfig.Gamefixes.GoemonTlbHack) GoemonPreloadTlb();
 	CBreakPoints::SetSkipFirst(BREAKPOINT_EE, 0);
 	CBreakPoints::SetSkipFirst(BREAKPOINT_IOP, 0);

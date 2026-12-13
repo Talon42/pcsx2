@@ -774,6 +774,13 @@ static bool vtlb_IsHostCoalesced(u32 page)
 	}
 }
 
+static bool s_next_executable_ram = false;
+
+static u32 vtlb_GetTrackedEEBytes()
+{
+	return s_next_executable_ram ? Ps2MemSize::TotalRam : Ps2MemSize::MainRam;
+}
+
 static bool vtlb_GetMainMemoryOffsetFromPtr(uptr ptr, u32* mainmem_offset, u32* mainmem_size, PageProtectionMode* prot)
 {
 	const uptr page_end = ptr + VTLB_PAGE_SIZE;
@@ -783,7 +790,7 @@ static bool vtlb_GetMainMemoryOffsetFromPtr(uptr ptr, u32* mainmem_offset, u32* 
 	if (ptr >= (uptr)eeMem->Main && page_end <= (uptr)eeMem->ZeroRead)
 	{
 		const u32 eemem_offset = static_cast<u32>(ptr - (uptr)eeMem->Main);
-		const bool writeable = ((eemem_offset < Ps2MemSize::MainRam) ? (mmap_GetRamPageInfo(eemem_offset) != ProtMode_Write) : true);
+		const bool writeable = ((eemem_offset < vtlb_GetTrackedEEBytes()) ? (mmap_GetRamPageInfo(eemem_offset) != ProtMode_Write) : true);
 		*mainmem_offset = (eemem_offset + HostMemoryMap::EEmemOffset);
 		*mainmem_size = (offsetof(EEVM_MemoryAllocMess, ZeroRead) - eemem_offset);
 		*prot = PageProtectionMode().Read().Write(writeable);
@@ -1396,7 +1403,7 @@ struct vtlb_PageProtectionInfo
 	vtlb_ProtectionMode Mode;
 };
 
-alignas(16) static vtlb_PageProtectionInfo m_PageProtectInfo[Ps2MemSize::MainRam >> __pageshift];
+alignas(16) static vtlb_PageProtectionInfo m_PageProtectInfo[Ps2MemSize::TotalRam >> __pageshift];
 
 
 // returns:
@@ -1412,7 +1419,7 @@ vtlb_ProtectionMode mmap_GetRamPageInfo(u32 paddr)
 	uptr ptr = (uptr)PSM(paddr);
 	uptr rampage = ptr - (uptr)eeMem->Main;
 
-	if (!ptr || rampage >= Ps2MemSize::MainRam)
+	if (!ptr || rampage >= vtlb_GetTrackedEEBytes())
 		return ProtMode_NotRequired; //not in ram, no tracking done ...
 
 	rampage >>= __pageshift;
@@ -1428,7 +1435,10 @@ void mmap_MarkCountedRamPage(u32 paddr)
 	paddr &= ~__pagemask;
 
 	uptr ptr = (uptr)PSM(paddr);
-	int rampage = (ptr - (uptr)eeMem->Main) >> __pageshift;
+	const uptr offset = ptr - (uptr)eeMem->Main;
+	if (!ptr || offset >= vtlb_GetTrackedEEBytes())
+		return;
+	const uptr rampage = offset >> __pageshift;
 
 	// Important: Update the ReverseRamMap here because TLB changes could alter the paddr
 	// mapping into eeMem->Main.
@@ -1465,7 +1475,9 @@ static __fi void mmap_ClearCpuBlock(uint offset)
 	HostSys::MemProtect(&eeMem->Main[rampage << __pageshift], __pagesize, PageAccess_ReadWrite());
 	vtlb_UpdateFastmemProtection(rampage << __pageshift, __pagesize, PageAccess_ReadWrite());
 	m_PageProtectInfo[rampage].Mode = ProtMode_Manual;
-	Cpu->Clear(m_PageProtectInfo[rampage].ReverseRamMap, __pagesize);
+	// The EE recompiler takes a count of 32-bit instructions, not bytes.
+	const uint clear_size = offset >= Ps2MemSize::MainRam ? __pagesize / sizeof(u32) : __pagesize;
+	Cpu->Clear(m_PageProtectInfo[rampage].ReverseRamMap, clear_size);
 }
 
 bool vtlb_private::PageFaultHandler(const PageFaultInfo& info)
@@ -1480,7 +1492,7 @@ bool vtlb_private::PageFaultHandler(const PageFaultInfo& info)
 
 		uptr ptr = (uptr)PSM(vaddr);
 		uptr offset = (ptr - (uptr)eeMem->Main);
-		if (ptr && m_PageProtectInfo[offset >> __pageshift].Mode == ProtMode_Write)
+		if (ptr && offset < vtlb_GetTrackedEEBytes() && m_PageProtectInfo[offset >> __pageshift].Mode == ProtMode_Write)
 		{
 			// fprintf(stderr, "Not backpatching code write at %08X\n", vaddr);
 			mmap_ClearCpuBlock(offset);
@@ -1496,7 +1508,8 @@ bool vtlb_private::PageFaultHandler(const PageFaultInfo& info)
 	{
 		// get bad virtual address
 		uptr offset = info.addr - (uptr)eeMem->Main;
-		if (offset >= Ps2MemSize::MainRam)
+		if (offset >= vtlb_GetTrackedEEBytes() ||
+			(offset >= Ps2MemSize::MainRam && m_PageProtectInfo[offset >> __pageshift].Mode != ProtMode_Write))
 			return false;
 
 		mmap_ClearCpuBlock(offset);
@@ -1511,8 +1524,22 @@ bool vtlb_private::PageFaultHandler(const PageFaultInfo& info)
 void mmap_ResetBlockTracking()
 {
 	//DbgCon.WriteLn( "vtlb/mmap: Block Tracking reset..." );
-	memzero(m_PageProtectInfo);
+	const u32 size = vtlb_GetTrackedEEBytes();
+	std::memset(m_PageProtectInfo, 0, (size >> __pageshift) * sizeof(vtlb_PageProtectionInfo));
 	if (eeMem)
-		HostSys::MemProtect(eeMem->Main, Ps2MemSize::MainRam, PageAccess_ReadWrite());
-	vtlb_UpdateFastmemProtection(0, Ps2MemSize::MainRam, PageAccess_ReadWrite());
+		HostSys::MemProtect(eeMem->Main, size, PageAccess_ReadWrite());
+	vtlb_UpdateFastmemProtection(0, size, PageAccess_ReadWrite());
+}
+
+void vtlb_SetNCAANextExecutableRAM(bool enable)
+{
+	if (s_next_executable_ram == enable)
+		return;
+
+	if (!enable)
+	{
+		// Drop any high-page protections before the normal RAM-only reset.
+		mmap_ResetBlockTracking();
+	}
+	s_next_executable_ram = enable;
 }

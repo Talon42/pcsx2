@@ -376,6 +376,8 @@ struct R5900cpu
 extern R5900cpu *Cpu;
 extern R5900cpu intCpu;
 extern R5900cpu recCpu;
+void recSetNCAANextExtendedRAM(bool enable);
+void ConfigureNCAANextExecutableRAM(bool enable);
 
 enum EE_EventType
 {

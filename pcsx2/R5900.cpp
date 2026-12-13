@@ -78,6 +78,7 @@ void cpuReset()
 	if (GetMTGS().IsOpen())
 		GetMTGS().WaitGS();		// GS better be done processing before we reset the EE, just in case.
 
+	ConfigureNCAANextExecutableRAM(false);
 	GetVmMemory().Reset();
 
 	memzero(cpuRegs);
@@ -651,6 +652,16 @@ static void MapNCAANextExtendedRAM()
 }
 
 
+void ConfigureNCAANextExecutableRAM(bool enable)
+{
+	// Keep the existing fork's data mapping unchanged for other titles.
+	// Only the NCAA 06 disc family enables extended code compilation.
+	vtlb_SetNCAANextExecutableRAM(enable);
+	if (enable)
+		MapNCAANextExtendedRAM();
+	recSetNCAANextExtendedRAM(enable);
+}
+
 // Called from recompilers; define is mandatory.
 void eeloadHook()
 {
@@ -664,6 +675,7 @@ void eeloadHook()
 	std::string discelf;
 	int disctype = GetPS2ElfName(discelf);
 
+	const bool next_disc = disctype == 2 && DiscSerial == "SLUS-21214";
 	std::string elfname;
 	int argc = cpuRegs.GPR.n.a0.SD[0];
 	if (argc) // calls to EELOAD *after* the first one during the startup process will come here
@@ -756,7 +768,10 @@ void eeloadHook()
 				{
 					// Overwrite OSDSYS with game's ELF name
 					strcpy((char*)PSM(g_osdsys_str), elftoload.c_str());
-					MapNCAANextExtendedRAM();
+					if (next_disc)
+						ConfigureNCAANextExecutableRAM(true);
+					else
+						MapNCAANextExtendedRAM();
 					g_GameLoading = true;
 					return;
 				}
@@ -766,7 +781,10 @@ void eeloadHook()
 
 	if (!g_GameStarted && ((disctype == 2 && elfname == discelf) || disctype == 1))
 	{
-		MapNCAANextExtendedRAM();
+		if (next_disc)
+			ConfigureNCAANextExecutableRAM(true);
+		else
+			MapNCAANextExtendedRAM();
 		g_GameLoading = true;
 	}
 }

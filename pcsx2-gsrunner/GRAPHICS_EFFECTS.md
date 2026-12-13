@@ -174,3 +174,25 @@ and sound with AAC. A system install of FFmpeg (or a different major version
 of its DLLs) is not required. The build validates that the DLLs load, checks the
 emulator's required symbols, and writes a sample MP4 with picture and sound.
 Use **Tools → Video Capture** while a game runs to record an actual clip.
+
+### NCAA NEXT extended-memory boot compatibility
+
+The NCAA 06 disc family (`SLUS-21214`) can now execute code from the
+existing extended EE RAM range (32–128 MiB). The earlier extended-memory
+fork mapped that range for reads/writes but its EE recompiler dispatch
+only covered the first 32 MiB. NEXT27 v17.3 beta executes code in the
+extended range during startup. Other disc serials keep the previous
+dispatch and RAM mapping behavior.
+
+Windows smoke check (cold boot without an older save state):
+
+1. Launch the **original, unmodified** NEXT27 v17.3 beta ISO with the
+   EE recompiler enabled. The disc CRC should remain `A09E5D9A`.
+2. Confirm that Start and directional buttons work at the title/menu.
+   Run Play Now through kickoff, then test a Dynasty save/load on a
+   disposable or backup memory card.
+3. Reset and launch again. Repeat the launch/control check for v17.1,
+   then for an unrelated PS2 title. Use the original ISO files.
+4. For an emulator save-state check, create a fresh test state, shut down
+   the VM, and load that state with the same game. No savestate format or
+   in-game memory-card data changes are required by this fix.
