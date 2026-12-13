@@ -1,0 +1,141 @@
+name: NCAA NEXT Windows test build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: Branch to build
+        type: choice
+        required: true
+        default: vulkan-graphics-effects
+        options:
+          - vulkan-graphics-effects
+          - ncaa-next-highmem-fix
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ncaa-next-windows-${{ inputs.source_branch }}
+  cancel-in-progress: true
+
+jobs:
+  capture-runtime:
+    if: github.repository == 'Talon42/pcsx2'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    outputs:
+      source_commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_branch }}
+          persist-credentials: false
+      - name: Pin the source commit
+        id: source
+        shell: bash
+        run: printf 'commit=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Install the Windows x64 cross-compiler
+        if: inputs.source_branch == 'vulkan-graphics-effects'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc-mingw-w64-x86-64-win32 nasm
+      - name: Build matching FFmpeg capture DLLs
+        if: inputs.source_branch == 'vulkan-graphics-effects'
+        run: |
+          bash .github/workflows/scripts/build-capture-ffmpeg.sh capture-ffmpeg
+          cp .github/workflows/scripts/build-capture-ffmpeg.sh capture-ffmpeg/source/
+      - uses: actions/upload-artifact@v4
+        if: inputs.source_branch == 'vulkan-graphics-effects'
+        with:
+          name: Vulkan-capture-runtime-staging
+          path: capture-ffmpeg/
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: capture-runtime
+    if: github.repository == 'Talon42/pcsx2'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.capture-runtime.outputs.source_commit }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v2
+      - name: Install the fork's Qt 6.4.0 dependency
+        shell: pwsh
+        run: |
+          Push-Location 3rdparty/qt
+          curl.exe --fail --location --retry 3 -o qt-6.4.0-x64.7z https://github.com/PCSX2/pcsx2-windows-dependencies/releases/download/2022-11-20/qt-6.4.0-x64.7z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x qt-6.4.0-x64.7z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item qt-6.4.0-x64.7z
+          Pop-Location
+      - name: Build QTX64 and QTX64-AVX2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($configuration in @('Release', 'Release AVX2')) {
+            & msbuild PCSX2_qt.sln /m /v:m "/p:Configuration=$configuration" /p:Platform=x64
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $configuration" }
+          }
+          $package = New-Item -ItemType Directory -Path 'windows-package'
+          foreach ($name in @('pcsx2-qtx64.exe', 'pcsx2-qtx64-avx2.exe')) {
+            $executables = @(Get-ChildItem bin -Recurse -File -Filter $name)
+            if ($executables.Count -ne 1) { throw "Expected one $name, found $($executables.Count)" }
+            if ($name -eq 'pcsx2-qtx64.exe') {
+              Copy-Item (Join-Path $executables[0].Directory.FullName '*') $package.FullName -Recurse -Force
+            } else {
+              Copy-Item $executables[0].FullName $package.FullName -Force
+            }
+            Get-FileHash (Join-Path $package.FullName $name) -Algorithm SHA256
+          }
+      - uses: actions/download-artifact@v4
+        if: inputs.source_branch == 'vulkan-graphics-effects'
+        with:
+          name: Vulkan-capture-runtime-staging
+          path: capture-ffmpeg
+      - name: Verify and package capture DLLs beside PCSX2
+        if: inputs.source_branch == 'vulkan-graphics-effects'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runtime = Resolve-Path 'capture-ffmpeg/runtime'
+          python .github/workflows/scripts/check-capture-ffmpeg.py "$runtime"
+          if ($LASTEXITCODE -ne 0) { throw 'The FFmpeg capture API could not load' }
+          $testDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'pcsx2-capture-smoke')
+          Copy-Item "$runtime/*.dll" $testDir
+          Copy-Item 'capture-ffmpeg/smoke-tools/*' $testDir
+          Push-Location $testDir
+          [IO.File]::WriteAllBytes((Join-Path $testDir 'video.yuv'), [byte[]]::new(64 * 64 * 3 / 2 * 30))
+          [IO.File]::WriteAllBytes((Join-Path $testDir 'audio.pcm'), [byte[]]::new(48000 * 2 * 2))
+          & .\ffmpeg.exe -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 64x64 -framerate 30 -i video.yuv -f s16le -ar 48000 -ac 2 -i audio.pcm -c:v mpeg4 -c:a aac -shortest capture.mp4
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg failed to write an MP4' }
+          $json = & .\ffprobe.exe -v error -show_entries 'stream=codec_type,codec_name' -of json capture.mp4
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg could not read its MP4' }
+          $streams = (($json -join [Environment]::NewLine) | ConvertFrom-Json).streams
+          if (!($streams | Where-Object { $_.codec_type -eq 'video' -and $_.codec_name -eq 'mpeg4' }) -or
+              !($streams | Where-Object { $_.codec_type -eq 'audio' -and $_.codec_name -eq 'aac' })) {
+            throw 'MP4 smoke capture did not contain both audio and video'
+          }
+          Pop-Location
+          Copy-Item "$runtime/*.dll" 'windows-package'
+          Copy-Item 'capture-ffmpeg/source' 'windows-package/ffmpeg-source' -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCSX2-NCAA-NEXT-${{ inputs.source_branch }}-Windows-x64
+          path: |
+            windows-package/**
+            !windows-package/**/*.pdb
+            !windows-package/**/*.lib
+            !windows-package/**/*.exp
+            !windows-package/**/*.ilk
+            !windows-package/**/*.iobj
+            !windows-package/**/*.ipdb
+            !windows-package/**/*.bsc
+          if-no-files-found: error
