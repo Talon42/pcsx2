@@ -54,10 +54,21 @@ jobs:
           retention-days: 1
 
   build:
+    name: Build ${{ matrix.variant }}
     needs: capture-runtime
     if: github.repository == 'Talon42/pcsx2'
     runs-on: windows-2022
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: QTX64
+            configuration: Release
+            executable: pcsx2-qtx64.exe
+          - variant: QTX64-AVX2
+            configuration: Release AVX2
+            executable: pcsx2-qtx64-avx2.exe
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,24 +87,71 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item qt-6.4.0-x64.7z
           Pop-Location
-      - name: Build QTX64 and QTX64-AVX2
+      - name: Compile and stage ${{ matrix.variant }}
+        shell: pwsh
+        env:
+          BUILD_CONFIGURATION: ${{ matrix.configuration }}
+          BUILD_EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & msbuild PCSX2_qt.sln /m /v:m "/p:Configuration=$env:BUILD_CONFIGURATION" /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "Build failed: $env:BUILD_CONFIGURATION" }
+          $executables = @(Get-ChildItem bin -Recurse -File -Filter $env:BUILD_EXECUTABLE)
+          if ($executables.Count -ne 1) {
+            throw "Expected one $env:BUILD_EXECUTABLE, found $($executables.Count)"
+          }
+          $output = New-Item -ItemType Directory -Path 'build-output'
+          if ($env:BUILD_EXECUTABLE -eq 'pcsx2-qtx64.exe') {
+            Copy-Item (Join-Path $executables[0].Directory.FullName '*') $output.FullName -Recurse -Force
+          } else {
+            Copy-Item $executables[0].FullName $output.FullName
+          }
+          Get-FileHash (Join-Path $output.FullName $env:BUILD_EXECUTABLE) -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-${{ matrix.variant }}-staging
+          path: |
+            build-output/**
+            !build-output/**/*.pdb
+            !build-output/**/*.lib
+            !build-output/**/*.exp
+            !build-output/**/*.ilk
+            !build-output/**/*.iobj
+            !build-output/**/*.ipdb
+            !build-output/**/*.bsc
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  package:
+    name: Verify and package both Windows builds
+    needs: [capture-runtime, build]
+    if: github.repository == 'Talon42/pcsx2'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        if: inputs.source_branch == 'vulkan-graphics-effects'
+        with:
+          ref: ${{ needs.capture-runtime.outputs.source_commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Windows-QTX64-staging
+          path: windows-package
+      - uses: actions/download-artifact@v4
+        with:
+          name: Windows-QTX64-AVX2-staging
+          path: avx2-package
+      - name: Verify both executables in one package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($configuration in @('Release', 'Release AVX2')) {
-            & msbuild PCSX2_qt.sln /m /v:m "/p:Configuration=$configuration" /p:Platform=x64
-            if ($LASTEXITCODE -ne 0) { throw "Build failed: $configuration" }
-          }
-          $package = New-Item -ItemType Directory -Path 'windows-package'
+          Copy-Item 'avx2-package/pcsx2-qtx64-avx2.exe' 'windows-package'
           foreach ($name in @('pcsx2-qtx64.exe', 'pcsx2-qtx64-avx2.exe')) {
-            $executables = @(Get-ChildItem bin -Recurse -File -Filter $name)
-            if ($executables.Count -ne 1) { throw "Expected one $name, found $($executables.Count)" }
-            if ($name -eq 'pcsx2-qtx64.exe') {
-              Copy-Item (Join-Path $executables[0].Directory.FullName '*') $package.FullName -Recurse -Force
-            } else {
-              Copy-Item $executables[0].FullName $package.FullName -Force
-            }
-            Get-FileHash (Join-Path $package.FullName $name) -Algorithm SHA256
+            $exe = Join-Path 'windows-package' $name
+            if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $name from package" }
+            Get-FileHash -LiteralPath $exe -Algorithm SHA256
           }
       - uses: actions/download-artifact@v4
         if: inputs.source_branch == 'vulkan-graphics-effects'
