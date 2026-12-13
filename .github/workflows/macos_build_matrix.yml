@@ -1,6 +1,7 @@
 name: 🍎 MacOS Builds
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - '*'
